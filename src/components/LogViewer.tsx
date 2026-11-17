@@ -14,6 +14,10 @@ const LEVELS = [
   { v: "info", label: "정보" },
 ];
 
+const HEADERS = ["시간", "수준", "분류", "이벤트", "내용", "IP", "User Agent"];
+const DEFAULT_W = [138, 64, 84, 150, 420, 150, 150];
+const MIN_W = 48;
+
 const fmtTime = (ts: number) =>
   new Date(ts).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
@@ -30,8 +34,41 @@ export default function LogViewer() {
   const [auto, setAuto] = useState(true);
   const [open, setOpen] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  const [widths, setWidths] = useState<number[]>(DEFAULT_W);
   const qRef = useRef(q);
   qRef.current = q;
+
+  useEffect(() => {
+    try {
+      const w = JSON.parse(localStorage.getItem("airport_log_cols") ?? "null");
+      if (Array.isArray(w) && w.length === DEFAULT_W.length && w.every((n) => typeof n === "number")) setWidths(w);
+    } catch {}
+  }, []);
+  const saveWidths = (w: number[]) => { try { localStorage.setItem("airport_log_cols", JSON.stringify(w)); } catch {} };
+
+  // 열 경계 드래그로 너비 조절 (더블클릭하면 해당 열 기본 너비로)
+  function startResize(e: React.PointerEvent, i: number) {
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const startX = e.clientX, startW = widths[i];
+    let latest = widths;
+    const move = (ev: PointerEvent) => {
+      latest = widths.map((w, j) => (j === i ? Math.max(MIN_W, Math.round(startW + ev.clientX - startX)) : w));
+      setWidths(latest);
+    };
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      saveWidths(latest);
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  const resetWidth = (i: number) => setWidths((w) => { const n = w.map((x, j) => (j === i ? DEFAULT_W[i] : x)); saveWidths(n); return n; });
+  const resetAll = () => { setWidths(DEFAULT_W); saveWidths(DEFAULT_W); };
 
   const fetchLogs = useCallback(
     async (before?: number) => {
@@ -85,13 +122,19 @@ export default function LogViewer() {
         </form>
         <label className="auto"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> 자동 새로고침</label>
         <button className="tb text" onClick={reload} disabled={loading}>새로고침</button>
+        <button className="tb text" onClick={resetAll} title="열 너비를 기본값으로">열 너비 초기화</button>
       </div>
 
       {!available && <p className="error pad">로그 DB를 열 수 없습니다. 서버 콘솔(docker logs)을 확인하세요.</p>}
 
-      <div className="logs-table">
+      <div className="logs-table" style={{ ["--cols" as string]: widths.map((w) => `${w}px`).join(" "), ["--total" as string]: `${widths.reduce((a, b) => a + b, 0) + widths.length * 10 + 28}px` }}>
         <div className="lrow lhead">
-          <span>시간</span><span>수준</span><span>분류</span><span>이벤트</span><span>내용</span><span>IP</span><span>User Agent</span>
+          {HEADERS.map((h, i) => (
+            <span key={h} className="th">
+              {h}
+              <i className="grip" title="드래그하여 너비 조절 · 더블클릭하면 초기화" onPointerDown={(e) => startResize(e, i)} onDoubleClick={() => resetWidth(i)} />
+            </span>
+          ))}
         </div>
         {rows.map((r) => (
           <div key={r.id} className={`lrow-wrap ${r.level}`}>

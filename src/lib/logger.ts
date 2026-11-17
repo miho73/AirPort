@@ -63,7 +63,9 @@ export function reqInfo(req?: HeaderLike) {
   const h = req.headers;
   // 프록시를 거친 경우 "클라이언트, 프록시1, …" 체인 전체를 기록 (첫 값이 원 클라이언트)
   const xff = h.get("x-forwarded-for")?.split(",").map((x) => x.trim()).filter(Boolean).join(", ");
-  const ip = (xff || h.get("x-real-ip") || null)?.slice(0, 200) ?? null;
+  // Cloudflare(터널/프록시) 뒤라면 X-Forwarded-For에는 CDN 주소가 섞여 있으므로 실제 방문자 IP 헤더를 우선 사용
+  const cf = h.get("cf-connecting-ip");
+  const ip = (cf ? (xff && xff !== cf ? `${cf} (via ${xff})` : cf) : xff || h.get("x-real-ip") || null)?.slice(0, 200) ?? null;
   return { ip, ua: h.get("user-agent")?.slice(0, 300) ?? null };
 }
 
@@ -73,7 +75,7 @@ export function proxyMeta(req: HeaderLike) {
   const pick = (k: string) => h.get(k) ?? undefined;
   return {
     host: pick("host"), origin: pick("origin"), xff: pick("x-forwarded-for"),
-    proto: pick("x-forwarded-proto"), cfRay: pick("cf-ray"), via: pick("via"),
+    proto: pick("x-forwarded-proto"), cfRay: pick("cf-ray"), cfIp: pick("cf-connecting-ip"), via: pick("via"),
     contentLength: pick("content-length"), contentType: pick("content-type"),
   };
 }

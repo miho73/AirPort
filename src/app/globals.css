@@ -97,9 +97,12 @@ button:disabled { opacity: .4; cursor: default; }
 .drop-overlay small { display: block; font-size: 13px; font-weight: 400; margin-top: 6px; }
 
 /* 업로드 진행 */
-.prog { position: absolute; right: 16px; bottom: 44px; width: 340px; max-width: calc(100% - 32px); z-index: 40; background: var(--win); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); display: grid; gap: 7px; }
+.prog { position: absolute; right: 16px; bottom: 44px; width: 340px; max-width: calc(100% - 32px); z-index: 40; background: var(--win); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; overflow: hidden; }
 .p-head, .p-line { display: flex; justify-content: space-between; gap: 10px; align-items: center; font-size: 12.5px; }
 .p-line { font-size: 12px; }
+.p-head > *, .p-line > * { min-width: 0; }
+.p-line .nm { flex: 1; }
+.p-line > span:last-child { flex: none; white-space: nowrap; }
 .bar { height: 6px; background: var(--line2); border-radius: 3px; overflow: hidden; }
 .bar.thin { height: 3px; }
 .bar > div { height: 100%; background: var(--accent); transition: width .15s linear; }
@@ -146,7 +149,7 @@ button:disabled { opacity: .4; cursor: default; }
 .logs-filters .search input { width: 260px; max-width: 100%; }
 .auto { display: flex; align-items: center; gap: 5px; color: var(--muted); }
 .logs-table { flex: 1; overflow: auto; }
-.lrow { display: grid; grid-template-columns: 138px 60px 78px 150px minmax(160px,1fr) 130px 130px; gap: 10px; align-items: center; padding: 5px 14px; min-width: 960px; white-space: nowrap; cursor: default; }
+.lrow { display: grid; grid-template-columns: var(--cols); gap: 10px; align-items: center; padding: 5px 14px; min-width: var(--total); white-space: nowrap; cursor: default; }
 .lrow.lhead { position: sticky; top: 0; background: var(--win); border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--muted); z-index: 1; cursor: default; }
 .lrow-wrap { border-bottom: 1px solid var(--line2); }
 .lrow-wrap:hover { background: var(--stripe); }
@@ -168,3 +171,30 @@ button:disabled { opacity: .4; cursor: default; }
   .list { min-width: 0; }
   .search-box input { width: 70px; }
 }
+
+.th { position: relative; user-select: none; overflow: visible; }
+.grip { position: absolute; top: -5px; bottom: -5px; right: -9px; width: 9px; cursor: col-resize; touch-action: none; }
+.grip::after { content: ""; position: absolute; top: 6px; bottom: 6px; left: 4px; width: 1px; background: var(--line); }
+.grip:hover::after, .grip:active::after { background: var(--accent); width: 2px; left: 3px; }
+.lrow > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.lrow.lhead > span.th { overflow: visible; }
+
+/* ───────── 단(Columns) 보기 ───────── */
+.cols { position: absolute; inset: 0; display: flex; overflow-x: auto; overflow-y: hidden; }
+.col { flex: none; width: 240px; height: 100%; overflow-y: auto; padding: 5px; border-right: 1px solid var(--line); }
+.citem { display: flex; align-items: center; gap: 7px; padding: 3px 8px; border-radius: 6px; user-select: none; cursor: default; min-height: 24px; }
+.citem .chev { margin-left: auto; opacity: .55; padding-left: 6px; }
+.citem.path { background: rgba(120,120,128,.26); }
+.citem.sel { background: var(--sel); color: var(--sel-fg); }
+.citem.sel .chev { opacity: .9; }
+.citem .rename { height: 20px; }
+.col-empty { color: var(--muted); text-align: center; padding: 20px 8px; }
+.col.preview { width: 290px; padding: 22px 18px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; overflow-y: auto; border-right: 0; }
+.col.preview img { max-width: 100%; max-height: 220px; border-radius: 6px; box-shadow: 0 1px 6px rgba(0,0,0,.25); object-fit: contain; }
+.pv-name { word-break: break-all; }
+.col.preview dl { width: 100%; margin: 6px 0 0; display: grid; gap: 5px; text-align: left; }
+.col.preview dl div { display: grid; grid-template-columns: 52px 1fr; gap: 8px; }
+.col.preview dt { color: var(--muted); text-align: right; }
+.col.preview dd { margin: 0; word-break: break-all; }
+.pv-actions { display: flex; gap: 6px; margin-top: 6px; }
+@media (max-width: 760px) { .col { width: 200px; } }

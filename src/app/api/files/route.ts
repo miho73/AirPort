@@ -139,6 +139,8 @@ export async function PUT(req: NextRequest) {
   if (!req.body) return reject("empty body", "empty body", 400);
   if (len !== null && Number.isFinite(len) && len > MAX_FILE_SIZE) return reject(`too large ${len}`, "file too large (max 5GB)", 413);
 
+  if (req.nextUrl.searchParams.get("uploadId") !== null) return putChunk(req, rel);
+
   const dest = resolvePath(rel);
   try {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -194,6 +196,88 @@ export async function PUT(req: NextRequest) {
       return bad("upload interrupted", 400);
     }
     log("error", "upload", "error", `${rel}: ${(e as Error).message}`, { req, meta });
+    return bad(code === "ENOSPC" ? "서버 디스크 공간이 부족합니다" : code === "EACCES" ? "서버에 쓰기 권한이 없습니다" : "upload failed", 500);
+  }
+}
+
+// ───────── 조각(chunk) 업로드 ─────────
+// 큰 파일을 한 번의 요청으로 보내면 프록시/CDN(예: Cloudflare 무료·Pro는 요청당 100MB)이나 중간 장비가
+// 연결을 끊어 ERR_CONNECTION_RESET이 납니다. 클라이언트가 파일을 작은 조각으로 나눠 순서대로 보내고,
+// 서버는 임시 파일의 offset 위치에 이어 씁니다. 조각이 실패하면 같은 offset을 다시 보내면(덮어쓰기) 됩니다.
+const CHUNK_MAX = 64 * 1024 * 1024;
+const STALE_MS = 24 * 3600 * 1000;
+
+async function cleanStaleTmp() {
+  try {
+    for (const f of await fsp.readdir(TMP_DIR)) {
+      const p = path.join(TMP_DIR, f);
+      const st = await fsp.stat(p).catch(() => null);
+      if (st && Date.now() - st.mtimeMs > STALE_MS) await fsp.rm(p, { force: true });
+    }
+  } catch {}
+}
+
+async function putChunk(req: NextRequest, rel: string) {
+  const q = req.nextUrl.searchParams;
+  const id = q.get("uploadId") ?? "";
+  const offset = Number(q.get("offset"));
+  const total = Number(q.get("total"));
+  const lenHeader = req.headers.get("content-length");
+  const len = lenHeader === null ? NaN : Number(lenHeader);
+  const reject = (reason: string, msg: string, status: number) => {
+    log("warn", "upload", "rejected", `${rel}: ${reason}`, { req, meta: { status, offset, total, len: lenHeader, ...proxyMeta(req) } });
+    return bad(msg, status);
+  };
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) return reject("bad uploadId", "invalid uploadId", 400);
+  if (![offset, total, len].every(Number.isSafeInteger) || offset < 0 || len <= 0 || total <= 0) return reject("bad chunk params", "invalid chunk", 400);
+  if (total > MAX_FILE_SIZE) return reject(`too large ${total}`, "file too large (max 5GB)", 413);
+  if (len > CHUNK_MAX || offset + len > total) return reject("chunk out of range", "invalid chunk", 400);
+
+  const dest = resolvePath(rel);
+  const tmp = path.join(TMP_DIR, `chunk-${id}`);
+  const t0 = Date.now();
+  let received = 0;
+  try {
+    if (offset === 0) {
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.mkdir(TMP_DIR, { recursive: true });
+      await cleanStaleTmp();
+      log("info", "upload", "start", `${rel} (${fmt(total)}, chunked)`, { req, meta: { name: rel, size: total, chunked: true, ...proxyMeta(req) } });
+    } else {
+      const st = await fsp.stat(tmp).catch(() => null);
+      if (!st || st.size < offset) return reject("missing previous chunk", "이전 조각이 없습니다. 업로드를 처음부터 다시 시도하세요", 409);
+    }
+    const counter = new Transform({
+      transform(chunk, _e, cb) {
+        received += chunk.length;
+        cb(received > len ? new TooLarge() : null, received > len ? undefined : chunk);
+      },
+    });
+    await pipeline(
+      Readable.fromWeb(req.body as import("node:stream/web").ReadableStream),
+      counter,
+      fs.createWriteStream(tmp, { flags: offset === 0 ? "w" : "r+", start: offset }),
+    );
+    if (received !== len) throw Object.assign(new Error(`incomplete chunk: ${received}/${len}`), { code: "INCOMPLETE" });
+
+    if (offset + len === total) {
+      const st = await fsp.stat(tmp);
+      if (st.size !== total) throw Object.assign(new Error(`size mismatch ${st.size}/${total}`), { code: "INCOMPLETE" });
+      if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) throw Object.assign(new Error("is a directory"), { code: "EISDIR" });
+      await fsp.mkdir(path.dirname(dest), { recursive: true });
+      await fsp.rename(tmp, dest);
+      const ms = Date.now() - (st.birthtimeMs || t0);
+      log("info", "upload", "ok", `${rel} (${fmt(total)}, chunked)`, { req, meta: { name: rel, bytes: total, ms, chunked: true } });
+    }
+    return NextResponse.json({ ok: true, received: offset + len });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    const meta = { file: rel, offset, chunkLen: len, received, total, ms: Date.now() - t0, ...errMeta(e) };
+    if (code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE" || code === "ABORT_ERR" || code === "INCOMPLETE" || (e as Error).name === "AbortError" || /aborted/i.test((e as Error).message)) {
+      log("warn", "upload", "chunk_aborted", `${rel}: chunk @${fmt(offset)} closed after ${fmt(received)} of ${fmt(len)}`, { req, meta: { ...meta, ...proxyMeta(req) } });
+      return bad("chunk interrupted", 400);
+    }
+    log("error", "upload", "chunk_error", `${rel}: ${(e as Error).message}`, { req, meta });
     return bad(code === "ENOSPC" ? "서버 디스크 공간이 부족합니다" : code === "EACCES" ? "서버에 쓰기 권한이 없습니다" : "upload failed", 500);
   }
 }

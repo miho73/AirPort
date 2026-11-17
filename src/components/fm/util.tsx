@@ -77,6 +77,7 @@ const Svg = ({ children }: { children: React.ReactNode }) => (
 );
 export const HomeIcon = () => <Svg><path d="M2 8l6-5.5L14 8M3.5 7v6.5h9V7" /></Svg>;
 export const GridIcon = () => <Svg><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></Svg>;
+export const ColumnsIcon = () => <Svg><rect x="2" y="3" width="3.5" height="10" rx="1" /><rect x="6.25" y="3" width="3.5" height="10" rx="1" /><rect x="10.5" y="3" width="3.5" height="10" rx="1" /></Svg>;
 export const ListIcon = () => <Svg><path d="M5 4h9M5 8h9M5 12h9M2 4h.01M2 8h.01M2 12h.01" /></Svg>;
 export const TrashIcon = () => <Svg><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" /></Svg>;
 export const NewFolderIcon = () => <Svg><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM8 7v4M6 9h4" /></Svg>;
