@@ -1,0 +1,56 @@
+name: "Build and Deploy AirPacket"
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+# 같은 러너에서 배포가 겹치지 않도록 직렬화
+concurrency:
+  group: airpacket-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: "Build and Deploy"
+    runs-on: [ self-hosted ]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve data directory
+        env:
+          DATA_USER: ${{ secrets.DATA_USER }}
+        run: |
+          if ! [[ "$DATA_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "DATA_USER secret is missing or invalid" >&2; exit 1
+          fi
+          USER_HOME="$(eval echo "~$DATA_USER")"
+          if [ ! -d "$USER_HOME" ]; then
+            echo "Home directory for $DATA_USER not found" >&2; exit 1
+          fi
+          DATA_DIR_HOST="$USER_HOME/airpacket_data"
+          mkdir -p "$DATA_DIR_HOST"
+          {
+            echo "DATA_DIR_HOST=$DATA_DIR_HOST"
+            echo "DATA_UID=$(id -u "$DATA_USER")"
+            echo "DATA_GID=$(id -g "$DATA_USER")"
+          } >> "$GITHUB_ENV"
+
+      - name: Build and (re)start container
+        run: docker compose -p airpacket up -d --build --remove-orphans
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
+            if [ "$code" = "200" ]; then echo "healthy"; exit 0; fi
+            sleep 2
+          done
+          docker compose -p airpacket logs --tail=50
+          exit 1
+
+      - name: Prune old images
+        run: docker image prune -f
