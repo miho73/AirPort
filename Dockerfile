@@ -18,8 +18,9 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
+COPY scripts/no-timeout.cjs ./no-timeout.cjs
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
 EXPOSE 41100
-CMD ["node", "server.js"]
+CMD ["node", "-r", "./no-timeout.cjs", "server.js"]

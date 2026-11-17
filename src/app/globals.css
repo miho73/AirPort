@@ -14,11 +14,8 @@ button.ghost { background:transparent; color:var(--fg); border:1px solid var(--l
 button.danger { background:transparent; color:var(--danger); padding:0 0 0 12px; }
 .wrap { max-width:860px; margin:0 auto; padding:24px 16px; }
 header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; }
-.drop { border:2px dashed var(--line); border-radius:12px; padding:36px 16px; text-align:center; color:var(--muted); cursor:pointer; background:var(--card); }
+.drop { display:grid; gap:12px; justify-items:center; border:2px dashed var(--line); border-radius:12px; padding:36px 16px; text-align:center; color:var(--muted); background:var(--card); }
 .drop.on { border-color:var(--accent); color:var(--accent); }
-.upload { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px; margin-top:12px; font-size:.9rem; }
-.upload .bar { flex-basis:100%; height:4px; background:var(--line); border-radius:2px; overflow:hidden; }
-.upload .bar div { height:100%; background:var(--accent); }
 table { width:100%; border-collapse:collapse; margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
 th, td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line); white-space:nowrap; }
 th { font-size:.8rem; color:var(--muted); font-weight:600; }
@@ -28,3 +25,17 @@ td.actions { text-align:right; }
 td.actions a { color:var(--accent); text-decoration:none; }
 .empty { text-align:center; padding:28px; }
 @media (max-width:600px) { th:nth-child(3), td:nth-child(3) { display:none; } }
+
+.pick { display:flex; gap:8px; }
+.prog { margin-top:16px; padding:14px 16px; background:var(--card); border:1px solid var(--line); border-radius:12px; display:grid; gap:8px; }
+.prog .row { display:flex; justify-content:space-between; gap:12px; align-items:center; }
+.prog .small { font-size:.85rem; }
+.prog .current .name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; }
+.bar.thin { height:4px; }
+.bar > div { height:100%; background:var(--accent); transition:width .15s linear; }
+.errors { margin:0; padding-left:18px; color:var(--danger); font-size:.85rem; }
+.crumbs { margin-top:20px; }
+button.link { background:none; color:var(--accent); padding:0; }
+
+a.link, .link { color:var(--accent); text-decoration:none; }
