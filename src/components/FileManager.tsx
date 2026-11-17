@@ -1,110 +1,233 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {
+  Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, MAX_FILE_SIZE, NewFolderIcon, SearchIcon,
+  TrashIcon, UploadIcon, extOf, fmtDate, fmtSize, fmtTime, href, kindOf, walk,
+} from "./fm/util";
+import { ContextMenu, InfoDialog, MenuItem, QuickLook } from "./fm/Overlays";
 
-const MAX_FILE_SIZE = 5 * 1024 ** 3; // 서버와 동일: 5GiB
-
-type Entry = { name: string; type: "dir" | "file"; size: number; modified: number };
-type Item = { file: File; rel: string }; // rel: 현재 폴더 기준 상대 경로
 type Progress = {
-  totalBytes: number;
-  doneBytes: number;
-  fileCount: number;
-  fileIndex: number;
-  current: string;
-  curLoaded: number;
-  curSize: number;
-  startedAt: number;
-  errors: string[];
-  finished: boolean;
+  totalBytes: number; doneBytes: number; fileCount: number; fileIndex: number;
+  current: string; curLoaded: number; curSize: number; startedAt: number; errors: string[]; finished: boolean;
 };
-
-function fmtSize(n: number) {
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
-}
-function fmtTime(s: number) {
-  if (!isFinite(s) || s < 0) return "–";
-  s = Math.round(s);
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h ? `${h}시간 ${m}분` : m ? `${m}분 ${s % 60}초` : `${s}초`;
-}
-
-// 드래그앤드롭된 폴더 트리를 재귀적으로 읽기 (webkitGetAsEntry)
-function readAll(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
-  return new Promise((resolve, reject) => {
-    const all: FileSystemEntry[] = [];
-    const next = () =>
-      reader.readEntries((batch) => {
-        if (!batch.length) return resolve(all);
-        all.push(...batch);
-        next();
-      }, reject);
-    next();
-  });
-}
-async function walk(entry: FileSystemEntry, prefix: string, out: Item[]) {
-  if (entry.isFile) {
-    const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
-    out.push({ file, rel: prefix + entry.name });
-  } else if (entry.isDirectory) {
-    const children = await readAll((entry as FileSystemDirectoryEntry).createReader());
-    for (const c of children) await walk(c, `${prefix}${entry.name}/`, out);
-  }
-}
-
-const href = (p: string) => "/" + p.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+type SortKey = "name" | "modified" | "size";
+const DND = "application/x-airport";
 
 export default function FileManager({ cwd }: { cwd: string }) {
   const router = useRouter();
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [rootDirs, setRootDirs] = useState<string[]>([]);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [view, setView] = useState<"list" | "icon">("list");
+  const [sort, setSort] = useState<{ key: SortKey; asc: boolean }>({ key: "name", asc: true });
+  const [query, setQuery] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameVal, setRenameVal] = useState("");
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [ql, setQl] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
+  const [clip, setClip] = useState<string[]>([]);
+  const [toast, setToast] = useState("");
+  const [dropKey, setDropKey] = useState<string | null>(null);
   const [drag, setDrag] = useState(false);
   const [prog, setProg] = useState<Progress | null>(null);
   const [now, setNow] = useState(Date.now());
   const fileInput = useRef<HTMLInputElement>(null);
   const dirInput = useRef<HTMLInputElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const xhrRef = useRef<XMLHttpRequest | null>(null);
   const cancelled = useRef(false);
   const uploading = prog !== null && !prog.finished;
 
-  const load = useCallback(
-    async (dir = cwd) => {
-      const res = await fetch(`/api/files?path=${encodeURIComponent(dir)}`, { cache: "no-store" });
-      if (res.status === 401) return router.refresh(); // 세션 만료 → 로그인 화면
-      if (!res.ok) return router.replace("/");
-      setEntries((await res.json()).entries);
-    },
-    [cwd, router],
-  );
+  const full = useCallback((n: string) => (cwd ? `${cwd}/${n}` : n), [cwd]);
+  const parent = cwd.split("/").slice(0, -1).join("/");
+  const crumbs = cwd ? cwd.split("/") : [];
 
+  const notify = useCallback((m: string) => {
+    setToast(m);
+    setTimeout(() => setToast((t) => (t === m ? "" : t)), 4000);
+  }, []);
+
+  // ───────── 데이터 로딩 ─────────
+  const load = useCallback(async () => {
+    const res = await fetch(`/api/files?path=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+    if (res.status === 401) return router.refresh(); // 세션 만료 → 로그인 화면
+    if (!res.ok) return router.replace("/");
+    setEntries((await res.json()).entries);
+  }, [cwd, router]);
+  const loadRoot = useCallback(async () => {
+    const res = await fetch("/api/files?path=", { cache: "no-store" });
+    if (res.ok) setRootDirs(((await res.json()).entries as Entry[]).filter((e) => e.type === "dir").map((e) => e.name));
+  }, []);
   useEffect(() => { load(); }, [load]);
-
-  // 속도/남은 시간 갱신용 타이머
+  useEffect(() => { loadRoot(); }, [loadRoot, cwd]);
+  useEffect(() => { setSel(new Set()); setAnchor(null); setQuery(""); setQl(null); setRenaming(null); }, [cwd]);
   useEffect(() => {
-    if (!uploading) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
-  }, [uploading]);
+    try { const v = localStorage.getItem("airport_view"); if (v === "icon" || v === "list") setView(v); } catch {}
+  }, []);
+  const changeView = (v: "list" | "icon") => { setView(v); try { localStorage.setItem("airport_view", v); } catch {} };
 
-  // 업로드 중 페이지 이탈 경고
-  useEffect(() => {
-    if (!uploading) return;
-    const h = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener("beforeunload", h);
-    return () => window.removeEventListener("beforeunload", h);
-  }, [uploading]);
+  const shown = useMemo(() => {
+    const dir = sort.asc ? 1 : -1;
+    const q = query.trim().toLowerCase();
+    return entries
+      .filter((e) => !q || e.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (a.type !== b.type) return a.type === "dir" ? -1 : 1; // 폴더 우선
+        const c = sort.key === "name" ? a.name.localeCompare(b.name, "ko", { numeric: true })
+          : sort.key === "size" ? a.size - b.size : a.modified - b.modified;
+        return c * dir;
+      });
+  }, [entries, sort, query]);
+  const byName = useMemo(() => new Map(entries.map((e) => [e.name, e])), [entries]);
+  const selected = [...sel].map((n) => byName.get(n)).filter((e): e is Entry => !!e);
+  const one = selected.length === 1 ? selected[0] : null;
+
+  // ───────── 서버 작업 ─────────
+  async function op(body: Record<string, unknown>): Promise<boolean> {
+    const res = await fetch("/api/files", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (res.status === 401) { router.refresh(); return false; }
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      notify(j.error ?? `작업 실패 (${res.status})`);
+      return false;
+    }
+    return true;
+  }
+  const refresh = () => { load(); loadRoot(); };
+
+  async function remove(list: Entry[]) {
+    if (!list.length) return;
+    const msg = list.length === 1
+      ? (list[0].type === "dir" ? `폴더 "${list[0].name}"와 안의 모든 파일을 삭제할까요?` : `"${list[0].name}" 파일을 삭제할까요?`)
+      : `선택한 ${list.length}개 항목을 삭제할까요? (되돌릴 수 없습니다)`;
+    if (!confirm(msg)) return;
+    for (const e of list) {
+      const res = await fetch(`/api/files?name=${encodeURIComponent(full(e.name))}`, { method: "DELETE" });
+      if (res.status === 401) return router.refresh();
+      if (!res.ok) notify(`"${e.name}" 삭제 실패`);
+    }
+    setSel(new Set());
+    refresh();
+  }
+
+  async function newFolder() {
+    const names = new Set(entries.map((e) => e.name));
+    let name = "새로운 폴더", i = 2;
+    while (names.has(name)) name = `새로운 폴더 ${i++}`;
+    if (!(await op({ op: "mkdir", path: full(name) }))) return;
+    await load(); loadRoot();
+    setSel(new Set([name])); setAnchor(name);
+    startRename(name);
+  }
+
+  function startRename(name: string) {
+    setRenaming(name);
+    setRenameVal(name);
+    setTimeout(() => {
+      const el = document.getElementById("rename-input") as HTMLInputElement | null;
+      if (!el) return;
+      el.focus();
+      const dot = name.lastIndexOf(".");
+      el.setSelectionRange(0, dot > 0 && byName.get(name)?.type !== "dir" ? dot : name.length); // 확장자 제외 선택
+    }, 0);
+  }
+  async function commitRename() {
+    const from = renaming, to = renameVal.trim();
+    setRenaming(null);
+    if (!from || !to || to === from) return;
+    if (await op({ op: "rename", from: full(from), name: to })) {
+      await load(); loadRoot();
+      setSel(new Set([to])); setAnchor(to);
+    }
+  }
+
+  async function paste(move: boolean, target = cwd) {
+    if (!clip.length) return;
+    if (await op({ op: move ? "move" : "copy", from: clip, to: target })) {
+      if (move) setClip([]);
+      refresh();
+    }
+  }
+  async function duplicate(list: Entry[]) {
+    if (!list.length) return;
+    if (await op({ op: "copy", from: list.map((e) => full(e.name)), to: cwd })) refresh();
+  }
+
+  function open(e: Entry) {
+    if (e.type === "dir") router.push(href(full(e.name)));
+    else window.location.assign(`/api/files?name=${encodeURIComponent(full(e.name))}`);
+  }
+  function download(e: Entry) {
+    window.location.assign(`/api/files?name=${encodeURIComponent(full(e.name))}`);
+  }
+
+  // ───────── 선택 ─────────
+  function clickItem(e: React.MouseEvent, name: string) {
+    e.stopPropagation();
+    if (e.metaKey || e.ctrlKey) {
+      setSel((s) => { const n = new Set(s); n.has(name) ? n.delete(name) : n.add(name); return n; });
+      setAnchor(name);
+    } else if (e.shiftKey && anchor) {
+      const a = shown.findIndex((x) => x.name === anchor), b = shown.findIndex((x) => x.name === name);
+      if (a >= 0 && b >= 0) setSel(new Set(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.name)));
+    } else {
+      setSel(new Set([name]));
+      setAnchor(name);
+    }
+  }
+
+  // ───────── 드래그로 이동 (Option: 복사) ─────────
+  function dragStart(e: React.DragEvent, name: string) {
+    const names = sel.has(name) ? [...sel] : [name];
+    if (!sel.has(name)) { setSel(new Set([name])); setAnchor(name); }
+    e.dataTransfer.setData(DND, JSON.stringify(names.map(full)));
+    e.dataTransfer.effectAllowed = "copyMove";
+  }
+  const dropProps = (target: string, key: string) => ({
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes(DND)) return;
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+      setDropKey(key);
+    },
+    onDragLeave: () => setDropKey((k) => (k === key ? null : k)),
+    onDrop: async (e: React.DragEvent) => {
+      const raw = e.dataTransfer.getData(DND);
+      if (!raw) return;
+      e.preventDefault(); e.stopPropagation();
+      setDropKey(null);
+      const from: string[] = JSON.parse(raw);
+      if (from.some((f) => f === target)) return;
+      if (await op({ op: e.altKey ? "copy" : "move", from, to: target })) { setSel(new Set()); refresh(); }
+    },
+  });
+
+  // ───────── 업로드 ─────────
+  const report = useCallback((message: string, meta: Record<string, unknown>) => {
+    fetch("/api/logs", {
+      method: "POST", headers: { "Content-Type": "application/json" }, keepalive: true,
+      body: JSON.stringify({ event: "upload.client_error", message, meta: { ...meta, online: navigator.onLine, page: location.pathname } }),
+    }).catch(() => {});
+  }, []);
 
   function sendOne(item: Item, onProgress: (loaded: number) => void): Promise<string | null> {
     return new Promise((resolve) => {
-      const name = cwd ? `${cwd}/${item.rel}` : item.rel;
+      const name = full(item.rel);
       const xhr = new XMLHttpRequest();
       xhrRef.current = xhr;
+      const t0 = Date.now();
+      let loaded = 0;
       xhr.open("PUT", `/api/files?name=${encodeURIComponent(name)}`);
-      xhr.upload.onprogress = (e) => onProgress(e.loaded);
+      xhr.upload.onprogress = (e) => { loaded = e.loaded; onProgress(e.loaded); };
+      const fail = (kind: string, msg: string) => {
+        report(`${kind}: ${name}`, { name, size: item.file.size, loaded, elapsedMs: Date.now() - t0, status: xhr.status, kind });
+        resolve(msg);
+      };
       xhr.onload = () => {
         if (xhr.status === 200) return resolve(null);
         if (xhr.status === 401) router.refresh();
@@ -112,7 +235,8 @@ export default function FileManager({ cwd }: { cwd: string }) {
         try { msg = JSON.parse(xhr.responseText).error ?? msg; } catch {}
         resolve(msg);
       };
-      xhr.onerror = () => resolve("네트워크 오류");
+      xhr.onerror = () => fail("network_error", `연결이 끊겼습니다 (${fmtSize(loaded)} 전송 후). 시스템 로그에서 원인을 확인하세요`);
+      xhr.ontimeout = () => fail("timeout", "시간 초과");
       xhr.onabort = () => resolve("취소됨");
       xhr.send(item.file);
     });
@@ -121,28 +245,33 @@ export default function FileManager({ cwd }: { cwd: string }) {
   async function upload(items: Item[]) {
     if (!items.length || uploading) return;
     cancelled.current = false;
-    const totalBytes = items.reduce((s, i) => s + i.file.size, 0);
     const p: Progress = {
-      totalBytes, doneBytes: 0, fileCount: items.length, fileIndex: 0,
+      totalBytes: items.reduce((s, i) => s + i.file.size, 0), doneBytes: 0, fileCount: items.length, fileIndex: 0,
       current: "", curLoaded: 0, curSize: 0, startedAt: Date.now(), errors: [], finished: false,
     };
     setProg({ ...p });
     let last = 0;
-
     for (let i = 0; i < items.length; i++) {
       if (cancelled.current) break;
       const it = items[i];
       p.fileIndex = i + 1; p.current = it.rel; p.curLoaded = 0; p.curSize = it.file.size;
       setProg({ ...p });
-      if (it.file.size > MAX_FILE_SIZE) {
-        p.errors.push(`${it.rel}: 5GB 초과`);
-        p.doneBytes += it.file.size;
-        continue;
+      let err: string | null = null;
+      if (it.file.size > MAX_FILE_SIZE) err = "5GB 초과";
+      // 큰 파일은 보내기 전에 서버 상태(권한/공간/세션)를 확인: 본문 전송 중 서버가 거부하면 브라우저엔 ERR_CONNECTION_RESET으로만 보임
+      if (!err && it.file.size >= 8 * 1024 * 1024) {
+        const r = await fetch("/api/files", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "preflight", name: full(it.rel), size: it.file.size }),
+        }).catch(() => null);
+        if (!r) err = "서버에 연결할 수 없습니다";
+        else if (r.status === 401) { router.refresh(); err = "세션이 만료되었습니다"; }
+        else if (!r.ok) err = (await r.json().catch(() => ({}))).error ?? `사전 확인 실패 (${r.status})`;
       }
-      const err = await sendOne(it, (loaded) => {
+      if (!err) err = await sendOne(it, (loaded) => {
         p.curLoaded = loaded;
         const t = performance.now();
-        if (t - last > 100) { last = t; setProg({ ...p }); } // 갱신 빈도 제한
+        if (t - last > 100) { last = t; setProg({ ...p }); }
       });
       if (err) p.errors.push(`${it.rel}: ${err}`);
       p.doneBytes += it.file.size;
@@ -150,43 +279,34 @@ export default function FileManager({ cwd }: { cwd: string }) {
       setProg({ ...p });
       if (i % 20 === 19) load();
     }
-    p.finished = true;
-    p.current = "";
+    p.finished = true; p.current = "";
     setProg({ ...p });
     if (fileInput.current) fileInput.current.value = "";
     if (dirInput.current) dirInput.current.value = "";
-    load();
+    refresh();
   }
+  useEffect(() => {
+    if (!uploading) return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    const h = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", h);
+    return () => { clearInterval(t); window.removeEventListener("beforeunload", h); };
+  }, [uploading]);
 
   function fromInput(list: FileList | null) {
     if (!list) return;
-    upload(
-      Array.from(list).map((file) => ({
-        file,
-        // 폴더 선택 시 webkitRelativePath에 "폴더/하위/파일" 형태로 들어옴
-        rel: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name,
-      })),
-    );
+    upload(Array.from(list).map((file) => ({
+      file, rel: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name, // 폴더 선택 시 "폴더/하위/파일"
+    })));
   }
-
   async function onDrop(e: React.DragEvent) {
-    e.preventDefault();
     setDrag(false);
-    // 비동기 작업 전에 동기적으로 엔트리를 확보해야 함
-    const entries = Array.from(e.dataTransfer.items)
-      .map((i) => i.webkitGetAsEntry())
-      .filter((x): x is FileSystemEntry => !!x);
+    if (e.dataTransfer.types.includes(DND)) return;
+    e.preventDefault();
+    const ents = Array.from(e.dataTransfer.items).map((i) => i.webkitGetAsEntry()).filter((x): x is FileSystemEntry => !!x); // 비동기 전에 동기적으로 확보
     const items: Item[] = [];
-    for (const en of entries) await walk(en, "", items);
+    for (const en of ents) await walk(en, "", items);
     upload(items);
-  }
-
-  async function remove(e: Entry) {
-    const msg = e.type === "dir" ? `폴더 "${e.name}"와 안의 모든 파일을 삭제할까요?` : `"${e.name}" 파일을 삭제할까요?`;
-    if (!confirm(msg)) return;
-    const res = await fetch(`/api/files?name=${encodeURIComponent(cwd ? `${cwd}/${e.name}` : e.name)}`, { method: "DELETE" });
-    if (res.status === 401) return router.refresh();
-    load();
   }
 
   async function logout() {
@@ -194,113 +314,285 @@ export default function FileManager({ cwd }: { cwd: string }) {
     router.refresh();
   }
 
-  const crumbs = cwd ? cwd.split("/") : [];
+  // ───────── 컨텍스트 메뉴 ─────────
+  function itemMenu(ev: React.MouseEvent, e: Entry) {
+    ev.preventDefault(); ev.stopPropagation();
+    let targets = selected;
+    if (!sel.has(e.name)) { setSel(new Set([e.name])); setAnchor(e.name); targets = [e]; }
+    const single = targets.length === 1 ? targets[0] : null;
+    setMenu({
+      x: ev.clientX, y: ev.clientY,
+      items: [
+        { label: "열기", hint: "⌘↓", disabled: !single, onClick: () => single && open(single) },
+        { label: "미리보기", hint: "Space", disabled: !single, onClick: () => single && setQl(single.name) },
+        { label: "다운로드", disabled: !single || single.type === "dir", onClick: () => single && download(single) },
+        "sep",
+        { label: "이름 변경", hint: "↩", disabled: !single, onClick: () => single && startRename(single.name) },
+        { label: "복제", hint: "⌘D", onClick: () => duplicate(targets) },
+        { label: "복사", hint: "⌘C", onClick: () => setClip(targets.map((t) => full(t.name))) },
+        { label: "정보 가져오기", hint: "⌘I", disabled: !single, onClick: () => single && setInfo(single.name) },
+        "sep",
+        { label: `삭제${targets.length > 1 ? ` (${targets.length}개)` : ""}`, hint: "⌫", danger: true, onClick: () => remove(targets) },
+      ],
+    });
+  }
+  function bgMenu(ev: React.MouseEvent) {
+    ev.preventDefault();
+    setSel(new Set());
+    setMenu({
+      x: ev.clientX, y: ev.clientY,
+      items: [
+        { label: "새로운 폴더", hint: "⇧⌘N", onClick: newFolder },
+        { label: "파일 업로드…", onClick: () => fileInput.current?.click() },
+        { label: "폴더 업로드…", onClick: () => dirInput.current?.click() },
+        "sep",
+        { label: `붙여넣기${clip.length ? ` (${clip.length}개)` : ""}`, hint: "⌘V", disabled: !clip.length, onClick: () => paste(false) },
+        { label: "여기로 이동", hint: "⌥⌘V", disabled: !clip.length, onClick: () => paste(true) },
+        "sep",
+        { label: "모두 선택", hint: "⌘A", onClick: () => setSel(new Set(shown.map((s) => s.name))) },
+      ],
+    });
+  }
+
+  // ───────── 키보드 단축키 (Finder 방식) ─────────
+  useEffect(() => {
+    const h = (ev: KeyboardEvent) => {
+      const t = ev.target as HTMLElement | null;
+      if (t?.closest("input,textarea,select")) return;
+      if (info) return;
+      const mod = ev.metaKey || ev.ctrlKey;
+      const key = ev.key.toLowerCase();
+      if (ql !== null) return; // Quick Look이 자체 처리
+      const idx = shown.findIndex((x) => x.name === [...sel][sel.size - 1]);
+      const go = (n: number) => {
+        const x = shown[Math.max(0, Math.min(shown.length - 1, n))];
+        if (!x) return;
+        if (ev.shiftKey && anchor) {
+          const a = shown.findIndex((s) => s.name === anchor), b = shown.indexOf(x);
+          setSel(new Set(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((s) => s.name)));
+        } else { setSel(new Set([x.name])); setAnchor(x.name); }
+      };
+      if (mod && key === "arrowdown" && one) { ev.preventDefault(); open(one); }
+      else if (mod && key === "arrowup") { ev.preventDefault(); if (cwd) router.push(href(parent)); }
+      else if (key === "arrowdown" || (key === "arrowright" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx + 1); }
+      else if (key === "arrowup" || (key === "arrowleft" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx - 1); }
+      else if (key === "enter" && one) { ev.preventDefault(); startRename(one.name); }
+      else if (key === " " && one) { ev.preventDefault(); setQl(one.name); }
+      else if ((key === "delete" || key === "backspace") && selected.length) { ev.preventDefault(); remove(selected); }
+      else if (mod && key === "a") { ev.preventDefault(); setSel(new Set(shown.map((s) => s.name))); }
+      else if (mod && key === "c" && selected.length) { ev.preventDefault(); setClip(selected.map((s) => full(s.name))); notify(`${selected.length}개 항목 복사됨`); }
+      else if (mod && key === "v") { ev.preventDefault(); paste(ev.altKey); }
+      else if (mod && key === "d" && selected.length) { ev.preventDefault(); duplicate(selected); }
+      else if (mod && key === "i" && one) { ev.preventDefault(); setInfo(one.name); }
+      else if (mod && ev.shiftKey && key === "n") { ev.preventDefault(); newFolder(); }
+      else if (mod && key === "f") { ev.preventDefault(); searchRef.current?.focus(); }
+      else if (key === "escape") { setSel(new Set()); setMenu(null); }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  });
+
+  // ───────── 렌더 ─────────
   const sent = prog ? prog.doneBytes + prog.curLoaded : 0;
   const pct = prog && prog.totalBytes ? Math.min(100, (sent / prog.totalBytes) * 100) : 100;
   const curPct = prog && prog.curSize ? Math.min(100, (prog.curLoaded / prog.curSize) * 100) : 0;
-  const elapsed = prog ? ((prog.finished ? now : now) - prog.startedAt) / 1000 : 0;
-  const speed = elapsed > 0 ? sent / elapsed : 0;
+  const speed = prog && now > prog.startedAt ? sent / ((now - prog.startedAt) / 1000) : 0;
+  const title = crumbs.length ? crumbs[crumbs.length - 1] : "홈";
+  const arrow = (k: SortKey) => (sort.key === k ? (sort.asc ? " ▲" : " ▼") : "");
+  const sortBy = (k: SortKey) => setSort((s) => (s.key === k ? { key: k, asc: !s.asc } : { key: k, asc: true }));
+  const qlEntry = ql ? byName.get(ql) ?? null : null;
+  const qlStep = (d: number) => {
+    const i = shown.findIndex((x) => x.name === ql);
+    const n = shown[Math.max(0, Math.min(shown.length - 1, i + d))];
+    if (n) { setQl(n.name); setSel(new Set([n.name])); setAnchor(n.name); }
+  };
+
+  const nameCell = (f: Entry, size: number) =>
+    renaming === f.name ? (
+      <input
+        id="rename-input" className="rename" value={renameVal}
+        onChange={(e) => setRenameVal(e.target.value)}
+        onBlur={commitRename}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); else if (e.key === "Escape") { setRenaming(null); } e.stopPropagation(); }}
+      />
+    ) : <span className="nm">{f.name}</span>;
+  const itemDnD = (f: Entry) => ({
+    draggable: renaming !== f.name,
+    onDragStart: (e: React.DragEvent) => dragStart(e, f.name),
+    onDragEnd: () => setDropKey(null),
+    ...(f.type === "dir" ? dropProps(full(f.name), "row:" + f.name) : {}),
+  });
 
   return (
-    <main className="wrap">
-      <header>
-        <h1>Airport</h1>
-        <button className="ghost" onClick={logout}>로그아웃</button>
-      </header>
+    <div
+      className="finder"
+      onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDrag(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrag(false); }}
+      onDrop={onDrop}
+    >
+      <aside className="sidebar">
+        <div className="side-title">즐겨찾기</div>
+        <Link href="/" className={`side-item ${cwd === "" ? "active" : ""} ${dropKey === "side:" ? "drop" : ""}`} {...dropProps("", "side:")}>
+          <HomeIcon /> 홈
+        </Link>
+        {rootDirs.length > 0 && <div className="side-title">폴더</div>}
+        {rootDirs.map((d) => (
+          <Link key={d} href={href(d)} className={`side-item ${cwd === d || cwd.startsWith(d + "/") ? "active" : ""} ${dropKey === "side:" + d ? "drop" : ""}`} {...dropProps(d, "side:" + d)}>
+            <FolderIcon size={16} /> <span>{d}</span>
+          </Link>
+        ))}
+        <div className="side-title">시스템</div>
+        <Link href="/system-logs" className="side-item"><LogIcon /> 로그</Link>
+      </aside>
 
-      <div
-        className={`drop ${drag ? "on" : ""}`}
-        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={onDrop}
-      >
-        파일이나 폴더를 여기로 끌어놓으세요 (파일당 최대 5GB)
-        <div className="pick">
-          <button disabled={uploading} onClick={() => fileInput.current?.click()}>파일 선택</button>
-          <button disabled={uploading} onClick={() => dirInput.current?.click()}>폴더 선택</button>
+      <section className="main">
+        <div className="toolbar">
+          <div className="nav">
+            <button className="tb" title="뒤로" onClick={() => router.back()}>‹</button>
+            <button className="tb" title="앞으로" onClick={() => router.forward()}>›</button>
+          </div>
+          <div className="win-title"><FolderIcon size={18} /> <span>{title}</span></div>
+          <div className="tools">
+            <div className="seg">
+              <button className={view === "icon" ? "on" : ""} title="아이콘으로 보기" onClick={() => changeView("icon")}><GridIcon /></button>
+              <button className={view === "list" ? "on" : ""} title="목록으로 보기" onClick={() => changeView("list")}><ListIcon /></button>
+            </div>
+            <select className="sortsel" value={`${sort.key}:${sort.asc ? 1 : 0}`} onChange={(e) => { const [k, a] = e.target.value.split(":"); setSort({ key: k as SortKey, asc: a === "1" }); }} title="정렬">
+              <option value="name:1">이름 ↑</option><option value="name:0">이름 ↓</option>
+              <option value="modified:0">최신순</option><option value="modified:1">오래된순</option>
+              <option value="size:0">큰 순</option><option value="size:1">작은 순</option>
+            </select>
+            <button className="tb" title="새로운 폴더 (⇧⌘N)" onClick={newFolder}><NewFolderIcon /></button>
+            <button className="tb" title="파일 업로드" disabled={uploading} onClick={() => fileInput.current?.click()}><UploadIcon /></button>
+            <button className="tb text" disabled={uploading} onClick={() => dirInput.current?.click()}>폴더 업로드</button>
+            <button className="tb" title="삭제 (⌫)" disabled={!selected.length} onClick={() => remove(selected)}><TrashIcon /></button>
+            <label className="search-box"><SearchIcon /><input ref={searchRef} placeholder="검색" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+            <button className="tb text" onClick={logout}>로그아웃</button>
+          </div>
+          <input ref={fileInput} type="file" multiple hidden onChange={(e) => fromInput(e.target.files)} />
+          <input
+            ref={dirInput} type="file" hidden
+            // @ts-expect-error webkitdirectory는 비표준 속성
+            webkitdirectory=""
+            onChange={(e) => fromInput(e.target.files)}
+          />
         </div>
-        <input ref={fileInput} type="file" multiple hidden onChange={(e) => fromInput(e.target.files)} />
-        <input
-          ref={dirInput}
-          type="file"
-          hidden
-          // @ts-expect-error webkitdirectory는 비표준 속성
-          webkitdirectory=""
-          onChange={(e) => fromInput(e.target.files)}
-        />
-      </div>
+
+        <div className="content" onClick={() => setSel(new Set())} onContextMenu={bgMenu}>
+          {view === "list" ? (
+            <div className="list">
+              <div className="row head">
+                <button className="c-name" onClick={(e) => { e.stopPropagation(); sortBy("name"); }}>이름{arrow("name")}</button>
+                <button className="c-date" onClick={(e) => { e.stopPropagation(); sortBy("modified"); }}>수정일{arrow("modified")}</button>
+                <button className="c-size" onClick={(e) => { e.stopPropagation(); sortBy("size"); }}>크기{arrow("size")}</button>
+                <span className="c-kind">종류</span>
+              </div>
+              {cwd && (
+                <div className={`row item ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => router.push(href(parent))} {...dropProps(parent, "row:..")}>
+                  <span className="c-name"><FolderIcon size={18} /><span className="nm">..</span></span>
+                  <span className="c-date" /><span className="c-size" /><span className="c-kind">상위 폴더</span>
+                </div>
+              )}
+              {shown.map((f, i) => (
+                <div
+                  key={f.name}
+                  className={`row item ${sel.has(f.name) ? "sel" : ""} ${i % 2 ? "odd" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
+                  onClick={(e) => clickItem(e, f.name)}
+                  onDoubleClick={() => open(f)}
+                  onContextMenu={(e) => itemMenu(e, f)}
+                  {...itemDnD(f)}
+                >
+                  <span className="c-name">{f.type === "dir" ? <FolderIcon size={18} /> : <FileIcon size={18} />}{nameCell(f, 18)}</span>
+                  <span className="c-date">{fmtDate(f.modified)}</span>
+                  <span className="c-size">{f.type === "dir" ? "--" : fmtSize(f.size)}</span>
+                  <span className="c-kind">{kindOf(f)}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="grid">
+              {cwd && (
+                <div className={`tile ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => router.push(href(parent))} {...dropProps(parent, "row:..")}>
+                  <FolderIcon size={56} /><span className="lbl">..</span>
+                </div>
+              )}
+              {shown.map((f) => (
+                <div
+                  key={f.name}
+                  className={`tile ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
+                  onClick={(e) => clickItem(e, f.name)}
+                  onDoubleClick={() => open(f)}
+                  onContextMenu={(e) => itemMenu(e, f)}
+                  {...itemDnD(f)}
+                >
+                  {f.type === "dir" ? <FolderIcon size={56} /> : <FileIcon size={56} ext={extOf(f.name)} />}
+                  <span className="lbl">{nameCell(f, 56)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {shown.length === 0 && (
+            <div className="empty">{query ? "검색 결과가 없습니다" : "이 폴더는 비어 있습니다"}<br /><small>{query ? "" : "파일이나 폴더를 끌어다 놓으세요 (파일당 최대 5GB)"}</small></div>
+          )}
+        </div>
+
+        <footer className="statusbar">
+          <nav className="pathbar">
+            <Link href="/" className={`crumb ${dropKey === "crumb:" ? "drop" : ""}`} {...dropProps("", "crumb:")}><HomeIcon /> 홈</Link>
+            {crumbs.map((c, i) => {
+              const p = crumbs.slice(0, i + 1).join("/");
+              return (
+                <span key={p} className="crumb-wrap">
+                  <span className="sep">›</span>
+                  <Link href={href(p)} className={`crumb ${dropKey === "crumb:" + p ? "drop" : ""}`} {...dropProps(p, "crumb:" + p)}><FolderIcon size={14} /> {c}</Link>
+                </span>
+              );
+            })}
+          </nav>
+          <div className="count">
+            {selected.length === 1 ? `"${selected[0].name}" 선택됨${selected[0].type === "file" ? ` — ${fmtSize(selected[0].size)}` : ""}`
+              : selected.length > 1 ? `${selected.length}개 선택됨 (${entries.length}개 중)` : `${entries.length}개 항목`}
+            {clip.length > 0 && ` · 복사됨 ${clip.length}`}
+          </div>
+        </footer>
+      </section>
+
+      {drag && <div className="drop-overlay"><div>여기에 놓아서 업로드<small>파일당 최대 5GB · 폴더도 가능</small></div></div>}
 
       {prog && (
-        <section className="prog">
-          <div className="row">
-            <strong>
-              {prog.finished ? (cancelled.current ? "업로드 취소됨" : "업로드 완료") : `업로드 중 ${prog.fileIndex}/${prog.fileCount}`}
-            </strong>
-            <span>{pct.toFixed(1)}%</span>
+        <div className="prog">
+          <div className="p-head">
+            <strong>{prog.finished ? (cancelled.current ? "업로드 취소됨" : prog.errors.length ? "업로드 완료 (오류 있음)" : "업로드 완료") : `업로드 중 (${prog.fileIndex}/${prog.fileCount})`}</strong>
+            <span>{pct.toFixed(0)}%</span>
           </div>
           <div className="bar"><div style={{ width: `${pct}%` }} /></div>
-          <div className="row muted small">
+          <div className="p-line muted">
             <span>{fmtSize(sent)} / {fmtSize(prog.totalBytes)}</span>
-            {!prog.finished && (
-              <span>
-                {fmtSize(speed)}/s · 남은 시간 {fmtTime(speed > 0 ? (prog.totalBytes - sent) / speed : Infinity)}
-              </span>
-            )}
+            {!prog.finished && <span>{fmtSize(speed)}/s · {fmtTime(speed > 0 ? (prog.totalBytes - sent) / speed : Infinity)}</span>}
           </div>
           {!prog.finished && prog.current && (
             <>
-              <div className="row small current">
-                <span className="name">{prog.current}</span>
-                <span>{curPct.toFixed(0)}%</span>
-              </div>
+              <div className="p-line"><span className="nm">{prog.current}</span><span>{curPct.toFixed(0)}%</span></div>
               <div className="bar thin"><div style={{ width: `${curPct}%` }} /></div>
             </>
           )}
           {prog.errors.length > 0 && (
-            <ul className="errors">{prog.errors.slice(0, 10).map((m, i) => <li key={i}>{m}</li>)}
-              {prog.errors.length > 10 && <li>…외 {prog.errors.length - 10}건</li>}</ul>
+            <ul className="errors">{prog.errors.slice(0, 5).map((m, i) => <li key={i}>{m}</li>)}{prog.errors.length > 5 && <li>…외 {prog.errors.length - 5}건</li>}</ul>
           )}
-          <div className="row">
+          <div className="p-actions">
             {!prog.finished
-              ? <button className="ghost" onClick={() => { cancelled.current = true; xhrRef.current?.abort(); }}>취소</button>
-              : <button className="ghost" onClick={() => setProg(null)}>닫기</button>}
+              ? <button className="tb text" onClick={() => { cancelled.current = true; xhrRef.current?.abort(); }}>취소</button>
+              : <>{prog.errors.length > 0 && <Link href="/system-logs" className="tb text">로그 보기</Link>}<button className="tb text" onClick={() => setProg(null)}>닫기</button></>}
           </div>
-        </section>
+        </div>
       )}
 
-      <nav className="crumbs">
-        <Link className="link" href="/">홈</Link>
-        {crumbs.map((c, i) => (
-          <span key={i}> / <Link className="link" href={href(crumbs.slice(0, i + 1).join("/"))}>{c}</Link></span>
-        ))}
-      </nav>
-
-      <table>
-        <thead><tr><th>이름</th><th>크기</th><th>수정일</th><th /></tr></thead>
-        <tbody>
-          {cwd && (
-            <tr><td colSpan={4}><Link className="link" href={href(crumbs.slice(0, -1).join("/"))}>📁 ..</Link></td></tr>
-          )}
-          {entries.map((f) => (
-            <tr key={f.name}>
-              <td className="name">
-                {f.type === "dir"
-                  ? <Link className="link" href={href(cwd ? `${cwd}/${f.name}` : f.name)}>📁 {f.name}</Link>
-                  : f.name}
-              </td>
-              <td>{f.type === "dir" ? "–" : fmtSize(f.size)}</td>
-              <td>{new Date(f.modified).toLocaleString("ko-KR")}</td>
-              <td className="actions">
-                {f.type === "file" && (
-                  <a href={`/api/files?name=${encodeURIComponent(cwd ? `${cwd}/${f.name}` : f.name)}`} download>다운로드</a>
-                )}
-                <button className="danger" onClick={() => remove(f)}>삭제</button>
-              </td>
-            </tr>
-          ))}
-          {entries.length === 0 && <tr><td colSpan={4} className="muted empty">비어 있습니다</td></tr>}
-        </tbody>
-      </table>
-    </main>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {qlEntry && <QuickLook entry={qlEntry} url={`/api/files?name=${encodeURIComponent(full(qlEntry.name))}&inline=1`} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
+      {info && byName.get(info) && <InfoDialog entry={byName.get(info)!} path={full(info)} onClose={() => setInfo(null)} />}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
   );
 }

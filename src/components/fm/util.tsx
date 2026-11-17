@@ -1,0 +1,85 @@
+import React from "react";
+
+export type Entry = { name: string; type: "dir" | "file"; size: number; modified: number };
+export type Item = { file: File; rel: string }; // rel: 현재 폴더 기준 상대 경로
+
+export const MAX_FILE_SIZE = 5 * 1024 ** 3; // 서버와 동일: 5GiB
+
+export function fmtSize(n: number) {
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+export function fmtTime(s: number) {
+  if (!isFinite(s) || s < 0) return "–";
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}시간 ${m}분` : m ? `${m}분 ${s % 60}초` : `${s}초`;
+}
+export const fmtDate = (ms: number) =>
+  new Date(ms).toLocaleString("ko-KR", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const extOf = (n: string) => (n.includes(".") && !n.startsWith(".") ? n.split(".").pop()!.toLowerCase() : "");
+export const kindOf = (e: Entry) => (e.type === "dir" ? "폴더" : extOf(e.name) ? `${extOf(e.name).toUpperCase()} 문서` : "문서");
+export const href = (p: string) => "/" + p.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+
+export const IMG = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"]);
+export const VID = new Set(["mp4", "m4v", "webm", "mov"]);
+export const AUD = new Set(["mp3", "wav", "m4a", "ogg", "flac"]);
+export const TXT = new Set("txt md json log csv tsv js jsx ts tsx css py java c h cpp go rs rb sh yml yaml toml ini conf env xml sql".split(" "));
+export const previewKind = (name: string): "image" | "video" | "audio" | "text" | null => {
+  const e = extOf(name);
+  return IMG.has(e) ? "image" : VID.has(e) ? "video" : AUD.has(e) ? "audio" : TXT.has(e) ? "text" : null;
+};
+
+// 드래그앤드롭된 폴더 트리를 재귀적으로 읽기 (webkitGetAsEntry)
+function readAll(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
+  return new Promise((resolve, reject) => {
+    const all: FileSystemEntry[] = [];
+    const next = () =>
+      reader.readEntries((batch) => {
+        if (!batch.length) return resolve(all);
+        all.push(...batch);
+        next();
+      }, reject);
+    next();
+  });
+}
+export async function walk(entry: FileSystemEntry, prefix: string, out: Item[]) {
+  if (entry.isFile) {
+    const file = await new Promise<File>((res, rej) => (entry as FileSystemFileEntry).file(res, rej));
+    out.push({ file, rel: prefix + entry.name });
+  } else if (entry.isDirectory) {
+    const children = await readAll((entry as FileSystemDirectoryEntry).createReader());
+    for (const c of children) await walk(c, `${prefix}${entry.name}/`, out);
+  }
+}
+
+export function FolderIcon({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size * 0.82} viewBox="0 0 64 52" aria-hidden className="ico">
+      <path d="M4 10a6 6 0 0 1 6-6h14l6 6h24a6 6 0 0 1 6 6v28a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z" fill="#3b9de8" />
+      <path d="M4 18a6 6 0 0 1 6-6h44a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6z" fill="#5ec1fb" />
+    </svg>
+  );
+}
+export function FileIcon({ size = 18, ext = "" }: { size?: number; ext?: string }) {
+  return (
+    <svg width={size * 0.8} height={size} viewBox="0 0 52 64" aria-hidden className="ico">
+      <path d="M6 2h28l14 14v42a4 4 0 0 1-4 4H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4z" fill="#fff" stroke="#b9bcc3" strokeWidth="2" />
+      <path d="M34 2v10a4 4 0 0 0 4 4h10" fill="#e3e5ea" stroke="#b9bcc3" strokeWidth="2" />
+      {size > 30 && ext && <text x="26" y="48" textAnchor="middle" fontSize="11" fontWeight="700" fill="#6b7280">{ext.toUpperCase().slice(0, 4)}</text>}
+    </svg>
+  );
+}
+const Svg = ({ children }: { children: React.ReactNode }) => (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{children}</svg>
+);
+export const HomeIcon = () => <Svg><path d="M2 8l6-5.5L14 8M3.5 7v6.5h9V7" /></Svg>;
+export const GridIcon = () => <Svg><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></Svg>;
+export const ListIcon = () => <Svg><path d="M5 4h9M5 8h9M5 12h9M2 4h.01M2 8h.01M2 12h.01" /></Svg>;
+export const TrashIcon = () => <Svg><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" /></Svg>;
+export const NewFolderIcon = () => <Svg><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM8 7v4M6 9h4" /></Svg>;
+export const UploadIcon = () => <Svg><path d="M8 11V3M5 6l3-3 3 3M3 11v2h10v-2" /></Svg>;
+export const LogIcon = () => <Svg><path d="M3 2.5h10v11H3zM5.5 6h5M5.5 8.5h5M5.5 11h3" /></Svg>;
+export const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4" /><path d="M10 10l3.5 3.5" /></Svg>;

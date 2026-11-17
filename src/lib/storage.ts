@@ -7,6 +7,7 @@ export const TMP_DIR = path.join(DATA_DIR, ".tmp");
 export const MAX_FILE_SIZE = Number(process.env.MAX_UPLOAD_BYTES) || 5 * 1024 ** 3;
 
 const MAX_DEPTH = 32;
+const RESERVED_TOP = new Set(["system-logs"]);
 
 // 경로 한 조각(파일/폴더 이름) 검증: 구분자, 상위 경로, 제어문자, 숨김 이름 차단
 export function safeName(raw: string | null | undefined): string | null {
@@ -24,6 +25,7 @@ export function safePath(raw: string | null | undefined): string | null {
   if (!raw || raw.length > 4096) return null;
   const parts = raw.split("/");
   if (parts.length > MAX_DEPTH) return null;
+  if (RESERVED_TOP.has(parts[0])) return null; // /system-logs 등 앱 전용 URL과 충돌 방지
   const out: string[] = [];
   for (const p of parts) {
     const n = safeName(p);

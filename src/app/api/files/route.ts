@@ -5,13 +5,18 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isAuthenticated } from "@/lib/auth";
-import { DATA_DIR, MAX_FILE_SIZE, TMP_DIR, resolvePath, safePath } from "@/lib/storage";
+import { errMeta, log, proxyMeta } from "@/lib/logger";
+import { DATA_DIR, MAX_FILE_SIZE, TMP_DIR, resolvePath, safeName, safePath } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const unauthorized = () => NextResponse.json({ error: "unauthorized" }, { status: 401 });
 const bad = (msg: string, status = 400) => NextResponse.json({ error: msg }, { status });
+const unauthorized = (req: NextRequest) => {
+  log("warn", "auth", "unauthorized", `${req.method} ${req.nextUrl.pathname} ${req.nextUrl.searchParams.get("name") ?? ""}`.trim(), { req });
+  return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+};
+const fmt = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)}GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)}MB` : `${n}B`);
 
 // CSRF 방어(SameSite=Strict에 더해): 변경 요청의 Origin이 Host와 같아야 함
 function sameOrigin(req: NextRequest): boolean {
@@ -26,21 +31,20 @@ function sameOrigin(req: NextRequest): boolean {
 
 class TooLarge extends Error {}
 
-function limiter(max: number) {
-  let n = 0;
-  return new Transform({
-    transform(chunk, _enc, cb) {
-      n += chunk.length;
-      if (n > max) cb(new TooLarge());
-      else cb(null, chunk);
-    },
-  });
-}
+// 미리보기(Quick Look) 허용 형식. HTML/SVG는 스크립트 실행 위험이 있어 제외.
+const PREVIEW_MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
+  mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+  mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac",
+  ...Object.fromEntries(
+    "txt md json log csv tsv js jsx ts tsx css py java c h cpp go rs rb sh yml yaml toml ini conf env xml sql".split(" ").map((e) => [e, "text/plain; charset=utf-8"]),
+  ),
+};
 
 // GET /api/files?path=dir   → 폴더 내용 (path 생략 시 루트)
-// GET /api/files?name=a/b.x → 파일 다운로드
+// GET /api/files?name=a/b.x[&inline=1] → 파일 다운로드 / 미리보기
 export async function GET(req: NextRequest) {
-  if (!(await isAuthenticated())) return unauthorized();
+  if (!(await isAuthenticated())) return unauthorized(req);
   await fsp.mkdir(DATA_DIR, { recursive: true });
 
   const q = req.nextUrl.searchParams;
@@ -88,64 +92,238 @@ export async function GET(req: NextRequest) {
     return bad("not found", 404);
   }
   const base = rel.split("/").pop()!;
-  const stream = Readable.toWeb(fs.createReadStream(p)) as ReadableStream;
-  return new NextResponse(stream, {
-    headers: {
-      "Content-Type": "application/octet-stream",
-      "Content-Length": String(st.size),
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base)}`,
-      "X-Content-Type-Options": "nosniff",
-    },
-  });
+  const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
+  const inline = q.get("inline") === "1";
+  const mime = PREVIEW_MIME[ext];
+  if (inline && !mime) return bad("preview not supported", 415);
+
+  // Range 지원 (이어받기, 동영상 탐색)
+  let start = 0, end = st.size - 1, status = 200;
+  const range = req.headers.get("range");
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    const unsat = () => new NextResponse(null, { status: 416, headers: { "Content-Range": `bytes */${st.size}` } });
+    if (!m || (m[1] === "" && m[2] === "")) return unsat();
+    if (m[1] === "") start = Math.max(0, st.size - Number(m[2]));
+    else { start = Number(m[1]); if (m[2] !== "") end = Math.min(end, Number(m[2])); }
+    if (start > end || start >= st.size) return unsat();
+    status = 206;
+  }
+  if (!inline && start === 0) log("info", "download", "start", `${rel} (${fmt(st.size)})`, { req });
+  const stream = Readable.toWeb(st.size === 0 ? Readable.from([]) : fs.createReadStream(p, { start, end })) as ReadableStream;
+  const headers: Record<string, string> = {
+    "Content-Type": inline ? mime! : "application/octet-stream",
+    "Content-Length": String(st.size === 0 ? 0 : end - start + 1),
+    "Accept-Ranges": "bytes",
+    "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(base)}`,
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox",
+  };
+  if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${st.size}`;
+  return new NextResponse(stream, { status, headers });
 }
 
 // PUT /api/files?name=a/b/c.txt (본문: 원시 바이트) → 상위 폴더 자동 생성, 디스크로 스트리밍
 export async function PUT(req: NextRequest) {
-  if (!(await isAuthenticated())) return unauthorized();
-  if (!sameOrigin(req)) return bad("forbidden", 403);
-  const rel = safePath(req.nextUrl.searchParams.get("name"));
-  if (!rel) return bad("invalid name");
-  if (!req.body) return bad("empty body");
+  if (!(await isAuthenticated())) return unauthorized(req);
+  const raw = req.nextUrl.searchParams.get("name");
+  const len = req.headers.get("content-length") === null ? null : Number(req.headers.get("content-length"));
+  const reject = (reason: string, msg: string, status: number) => {
+    log("warn", "upload", "rejected", `${raw ?? "?"}: ${reason}`, { req, meta: { status, ...proxyMeta(req) } });
+    return bad(msg, status);
+  };
 
-  const len = Number(req.headers.get("content-length"));
-  if (Number.isFinite(len) && len > MAX_FILE_SIZE) return bad("file too large (max 5GB)", 413);
+  if (!sameOrigin(req)) return reject("origin mismatch", "forbidden", 403);
+  const rel = safePath(raw);
+  if (!rel) return reject("invalid name", "invalid name", 400);
+  if (!req.body) return reject("empty body", "empty body", 400);
+  if (len !== null && Number.isFinite(len) && len > MAX_FILE_SIZE) return reject(`too large ${len}`, "file too large (max 5GB)", 413);
 
   const dest = resolvePath(rel);
   try {
     await fsp.mkdir(path.dirname(dest), { recursive: true });
     await fsp.mkdir(TMP_DIR, { recursive: true });
-  } catch {
-    return bad("cannot create folder (name conflict)", 409);
+  } catch (e) {
+    log("error", "upload", "mkdir_failed", `${rel}: ${(e as Error).message}`, { req, meta: errMeta(e) });
+    return bad("cannot create folder (name conflict or permission)", 409);
   }
+
   const tmp = path.join(TMP_DIR, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const t0 = Date.now();
+  let received = 0;
+  log("info", "upload", "start", `${rel} (${len !== null ? fmt(len) : "size unknown"})`, { req, meta: { name: rel, size: len, ...proxyMeta(req) } });
+
+  const counter = new Transform({
+    transform(chunk, _enc, cb) {
+      received += chunk.length;
+      if (received > MAX_FILE_SIZE) cb(new TooLarge());
+      else cb(null, chunk);
+    },
+  });
+
   try {
     await pipeline(
       Readable.fromWeb(req.body as import("node:stream/web").ReadableStream),
-      limiter(MAX_FILE_SIZE),
+      counter,
       fs.createWriteStream(tmp, { flags: "wx" }),
     );
-    // 같은 이름의 폴더가 있으면 덮어쓰지 않음
-    const existing = await fsp.stat(dest).catch(() => null);
-    if (existing?.isDirectory()) throw new Error("is a directory");
+    // 연결이 중간에 끊겨도 스트림이 "정상 종료"처럼 끝날 수 있으므로 크기로 무결성 확인
+    if (len !== null && Number.isFinite(len) && received !== len) {
+      const err = new Error(`incomplete body: ${received}/${len}`) as NodeJS.ErrnoException;
+      err.code = "INCOMPLETE";
+      throw err;
+    }
+    if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) throw Object.assign(new Error("is a directory"), { code: "EISDIR" });
     await fsp.rename(tmp, dest);
+    const ms = Date.now() - t0;
+    log("info", "upload", "ok", `${rel} (${fmt(received)}, ${(ms / 1000).toFixed(1)}s)`, {
+      req, meta: { name: rel, bytes: received, ms, mbps: Number((received / 1048576 / Math.max(ms / 1000, 0.001)).toFixed(2)) },
+    });
+    return NextResponse.json({ ok: true });
   } catch (e) {
     await fsp.rm(tmp, { force: true });
-    if (e instanceof TooLarge) return bad("file too large (max 5GB)", 413);
-    return bad("upload failed", 500);
+    const code = (e as NodeJS.ErrnoException).code;
+    const meta = { file: rel, received, expected: len, ms: Date.now() - t0, ...errMeta(e) };
+    if (e instanceof TooLarge) {
+      log("warn", "upload", "too_large", `${rel}: exceeded 5GB`, { req, meta });
+      return bad("file too large (max 5GB)", 413);
+    }
+    // 연결 끊김 계열: 클라이언트/프록시가 먼저 끊은 경우
+    if (code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE" || code === "ABORT_ERR" || code === "INCOMPLETE" || (e as Error).name === "AbortError" || /aborted/i.test((e as Error).message)) {
+      log("warn", "upload", "aborted", `${rel}: connection closed after ${fmt(received)}${len ? ` of ${fmt(len)}` : ""}`, { req, meta: { ...meta, ...proxyMeta(req) } });
+      return bad("upload interrupted", 400);
+    }
+    log("error", "upload", "error", `${rel}: ${(e as Error).message}`, { req, meta });
+    return bad(code === "ENOSPC" ? "서버 디스크 공간이 부족합니다" : code === "EACCES" ? "서버에 쓰기 권한이 없습니다" : "upload failed", 500);
   }
-  return NextResponse.json({ ok: true });
 }
 
 // DELETE /api/files?name=a/b → 파일 또는 폴더(재귀) 삭제
 export async function DELETE(req: NextRequest) {
-  if (!(await isAuthenticated())) return unauthorized();
+  if (!(await isAuthenticated())) return unauthorized(req);
   if (!sameOrigin(req)) return bad("forbidden", 403);
   const rel = safePath(req.nextUrl.searchParams.get("name"));
   if (!rel) return bad("invalid name");
   try {
     await fsp.rm(resolvePath(rel), { recursive: true });
-  } catch {
+  } catch (e) {
+    log("warn", "file", "delete_failed", rel, { req, meta: errMeta(e) });
     return bad("not found", 404);
   }
+  log("info", "file", "delete", rel, { req });
   return NextResponse.json({ ok: true });
+}
+
+// 이름이 겹치지 않는 경로 만들기: "a.txt" → "a 복사본.txt" → "a 복사본 2.txt"
+async function uniqueDest(dir: string, base: string, isDir: boolean): Promise<string> {
+  const dot = !isDir && base.lastIndexOf(".") > 0 ? base.lastIndexOf(".") : -1;
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  const ext = dot > 0 ? base.slice(dot) : "";
+  for (let i = 0; i < 1000; i++) {
+    const name = i === 0 ? base : `${stem} 복사본${i > 1 ? ` ${i}` : ""}${ext}`;
+    const p = path.join(dir, name);
+    if (!(await fsp.lstat(p).catch(() => null))) return p;
+  }
+  throw new Error("no free name");
+}
+
+const dirArg = (v: unknown): string | null => (v === "" ? "" : typeof v === "string" ? safePath(v) : null);
+const absOf = (rel: string) => (rel === "" ? DATA_DIR : resolvePath(rel));
+
+// POST /api/files  { op: "preflight" | "mkdir" | "rename" | "move" | "copy", ... }
+export async function POST(req: NextRequest) {
+  if (!(await isAuthenticated())) return unauthorized(req);
+  if (!sameOrigin(req)) return bad("forbidden", 403);
+  let b: Record<string, unknown>;
+  try {
+    b = await req.json();
+  } catch {
+    return bad("invalid json");
+  }
+
+  try {
+    // 큰 파일을 보내기 전에 인증/권한/공간을 확인.
+    // (본문을 다 읽지 않고 오류 응답을 보내면 브라우저에는 ERR_CONNECTION_RESET으로만 보이므로 사전에 걸러냄)
+    if (b.op === "preflight") {
+      const rel = safePath(b.name as string);
+      const size = Number(b.size);
+      if (!rel || !Number.isFinite(size) || size < 0) return bad("invalid name");
+      if (size > MAX_FILE_SIZE) return bad("file too large (max 5GB)", 413);
+      const dest = resolvePath(rel);
+      await fsp.mkdir(TMP_DIR, { recursive: true });
+      // 폴더를 미리 만들지 않고, 가장 가까운 기존 상위 폴더에 쓰기 가능한지만 확인
+      let anc = path.dirname(dest);
+      while (anc !== DATA_DIR && !(await fsp.stat(anc).catch(() => null))) anc = path.dirname(anc);
+      if (!(await fsp.stat(anc)).isDirectory()) return bad("상위 경로가 폴더가 아닙니다", 409);
+      await fsp.access(anc, fs.constants.W_OK);
+      if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) return bad("같은 이름의 폴더가 있습니다", 409);
+      const probe = path.join(TMP_DIR, `probe-${Date.now()}`);
+      await fsp.writeFile(probe, "");
+      await fsp.rm(probe, { force: true });
+      const fs2 = await fsp.statfs(DATA_DIR);
+      const free = fs2.bavail * fs2.bsize;
+      if (free < size + 64 * 1024 ** 2) {
+        log("warn", "upload", "preflight_failed", `${rel}: not enough disk (${fmt(free)} free, need ${fmt(size)})`, { req, meta: { free, size } });
+        return bad(`서버 디스크 공간이 부족합니다 (여유 ${fmt(free)})`, 507);
+      }
+      return NextResponse.json({ ok: true, free });
+    }
+
+    if (b.op === "mkdir") {
+      const rel = safePath(b.path as string);
+      if (!rel) return bad("invalid name");
+      await fsp.mkdir(resolvePath(rel)); // 상위 폴더가 없으면 ENOENT, 이미 있으면 EEXIST
+      log("info", "file", "mkdir", rel, { req });
+      return NextResponse.json({ ok: true });
+    }
+
+    if (b.op === "rename") {
+      const from = safePath(b.from as string);
+      const name = safeName(b.name as string);
+      if (!from || !name) return bad("invalid name");
+      const src = resolvePath(from);
+      const dest = path.join(path.dirname(src), name);
+      if (dest !== src) {
+        const [a, d] = await Promise.all([fsp.lstat(src), fsp.lstat(dest).catch(() => null)]);
+        if (d && !(d.ino === a.ino && d.dev === a.dev)) return bad("이미 같은 이름의 항목이 있습니다", 409); // 대소문자만 바꾸는 경우는 허용
+        await fsp.rename(src, dest);
+        log("info", "file", "rename", `${from} → ${name}`, { req });
+      }
+      return NextResponse.json({ ok: true });
+    }
+
+    if (b.op === "move" || b.op === "copy") {
+      const to = dirArg(b.to);
+      const froms = Array.isArray(b.from) ? (b.from as unknown[]).map((f) => safePath(f as string)) : null;
+      if (to === null || !froms || froms.length === 0 || froms.length > 1000 || froms.some((f) => !f)) return bad("invalid path");
+      const toAbs = absOf(to);
+      if (!(await fsp.stat(toAbs).catch(() => null))?.isDirectory()) return bad("destination not found", 404);
+
+      for (const from of froms as string[]) {
+        const src = resolvePath(from);
+        const st = await fsp.lstat(src);
+        if (st.isDirectory() && (to === from || to.startsWith(from + "/"))) return bad("폴더를 자기 자신 안으로 옮길 수 없습니다");
+        const base = path.basename(src);
+        if (b.op === "move") {
+          const dest = path.join(toAbs, base);
+          if (dest === src) continue;
+          if (await fsp.lstat(dest).catch(() => null)) return bad(`"${base}" 이름이 대상 폴더에 이미 있습니다`, 409);
+          await fsp.rename(src, dest);
+        } else {
+          await fsp.cp(src, await uniqueDest(toAbs, base, st.isDirectory()), { recursive: true, errorOnExist: true, force: false });
+        }
+      }
+      log("info", "file", b.op as string, `${(froms as string[]).join(", ")} → /${to}`, { req });
+      return NextResponse.json({ ok: true });
+    }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    log(code === "EEXIST" || code === "ENOENT" ? "warn" : "error", "file", `op_${String(b.op)}_failed`, (e as Error).message, { req, meta: errMeta(e) });
+    if (code === "EEXIST") return bad("이미 같은 이름의 항목이 있습니다", 409);
+    if (code === "ENOENT") return bad("not found", 404);
+    if (code === "EACCES" || code === "EPERM") return bad("서버에 쓰기 권한이 없습니다", 500);
+    if (code === "ENOTDIR") return bad("상위 경로가 폴더가 아닙니다", 409);
+    return bad("operation failed", 500);
+  }
+  return bad("unknown op");
 }

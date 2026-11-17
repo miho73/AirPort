@@ -31,9 +31,11 @@ jobs:
             echo "Home directory for $DATA_USER not found" >&2; exit 1
           fi
           DATA_DIR_HOST="$USER_HOME/airport_data"
-          mkdir -p "$DATA_DIR_HOST"
+          LOG_DIR_HOST="$USER_HOME/airport_logs"
+          mkdir -p "$DATA_DIR_HOST" "$LOG_DIR_HOST"
           {
             echo "DATA_DIR_HOST=$DATA_DIR_HOST"
+            echo "LOG_DIR_HOST=$LOG_DIR_HOST"
             echo "DATA_UID=$(id -u "$DATA_USER")"
             echo "DATA_GID=$(id -g "$DATA_USER")"
           } >> "$GITHUB_ENV"

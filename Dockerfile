@@ -15,12 +15,13 @@ ENV NODE_ENV=production \
     PORT=41100 \
     HOSTNAME=0.0.0.0 \
     DATA_DIR=/data \
+    LOG_DIR=/logs \
     NEXT_TELEMETRY_DISABLED=1
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static
 COPY scripts/no-timeout.cjs ./no-timeout.cjs
-RUN mkdir -p /data && chown node:node /data
+RUN mkdir -p /data /logs && chown node:node /data /logs
 USER node
-VOLUME /data
+VOLUME ["/data", "/logs"]
 EXPOSE 41100
 CMD ["node", "-r", "./no-timeout.cjs", "server.js"]
