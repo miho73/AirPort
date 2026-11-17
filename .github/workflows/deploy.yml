@@ -44,7 +44,7 @@ jobs:
       - name: Health check
         run: |
           for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ || true)
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:41100/ || true)
             if [ "$code" = "200" ]; then echo "healthy"; exit 0; fi
             sleep 2
           done
