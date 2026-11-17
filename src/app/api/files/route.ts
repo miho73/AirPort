@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { ZipArchive, type ZipEntryData } from "archiver";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isAuthenticated } from "@/lib/auth";
@@ -42,7 +43,7 @@ const PREVIEW_MIME: Record<string, string> = {
 };
 
 // GET /api/files?path=dir   → 폴더 내용 (path 생략 시 루트)
-// GET /api/files?name=a/b.x[&inline=1] → 파일 다운로드 / 미리보기
+// GET /api/files?name=a/b.x[&inline=1] → 파일 다운로드 / 미리보기 (폴더면 zip으로 압축하여 다운로드)
 export async function GET(req: NextRequest) {
   if (!(await isAuthenticated())) return unauthorized(req);
   await fsp.mkdir(DATA_DIR, { recursive: true });
@@ -87,11 +88,12 @@ export async function GET(req: NextRequest) {
   let st;
   try {
     st = await fsp.stat(p);
-    if (!st.isFile()) throw new Error();
+    if (!st.isFile() && !st.isDirectory()) throw new Error();
   } catch {
     return bad("not found", 404);
   }
   const base = rel.split("/").pop()!;
+  if (st.isDirectory()) return zipFolder(req, p, rel, base);
   const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
   const inline = q.get("inline") === "1";
   const mime = PREVIEW_MIME[ext];
@@ -121,6 +123,44 @@ export async function GET(req: NextRequest) {
   };
   if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${st.size}`;
   return new NextResponse(stream, { status, headers });
+}
+
+// 이미 압축된 형식은 다시 압축해도 이득이 없으므로 저장(STORE)만 함 → CPU 절약, 속도 향상
+const NO_DEFLATE = new Set("zip gz tgz bz2 xz 7z rar mp4 m4v mov mkv avi webm mp3 m4a aac flac ogg jpg jpeg png gif webp avif heic pdf".split(" "));
+
+// 폴더 다운로드: 디스크에 임시 zip을 만들지 않고 생성하면서 바로 스트리밍 (대용량 폴더도 메모리/디스크 부담 없음)
+function zipFolder(req: NextRequest, abs: string, rel: string, base: string) {
+  const t0 = Date.now();
+  const archive = new ZipArchive({ zlib: { level: 6 } });
+  let files = 0;
+  log("info", "download", "zip_start", `${rel}/ (folder)`, { req });
+  archive.on("entry", () => { files++; });
+  archive.on("warning", (w: Error) => log("warn", "download", "zip_warning", `${rel}: ${w.message}`, { req }));
+  archive.on("error", (e: Error) => log("error", "download", "zip_error", `${rel}: ${e.message}`, { req, meta: errMeta(e) }));
+  archive.on("end", () =>
+    log("info", "download", "zip_done", `${rel}.zip (${files} files, ${fmt(archive.pointer())}, ${((Date.now() - t0) / 1000).toFixed(1)}s)`, {
+      req, meta: { name: rel, files, bytes: archive.pointer(), ms: Date.now() - t0 },
+    }));
+  // 클라이언트가 중간에 취소하면 압축 중단
+  req.signal.addEventListener("abort", () => {
+    if (!archive.destroyed) {
+      archive.abort();
+      log("warn", "download", "zip_aborted", `${rel}: client closed after ${fmt(archive.pointer())}`, { req });
+    }
+  });
+  archive.directory(abs, base, (entry) => {
+    const ext = entry.name.includes(".") ? entry.name.split(".").pop()!.toLowerCase() : "";
+    if (NO_DEFLATE.has(ext)) (entry as ZipEntryData).store = true;
+    return entry;
+  });
+  void archive.finalize();
+  return new NextResponse(Readable.toWeb(archive) as ReadableStream, {
+    headers: {
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(base + ".zip")}`,
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
 }
 
 // PUT /api/files?name=a/b/c.txt (본문: 원시 바이트) → 상위 폴더 자동 생성, 디스크로 스트리밍

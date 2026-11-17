@@ -21,8 +21,37 @@ const CHUNK_SIZE = 32 * 1024 * 1024; // 조각 크기 (이보다 큰 파일만 �
 const CHUNK_PARALLEL = 4; // 동시에 보내는 조각 수
 const newUploadId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`).slice(0, 64);
 
-export default function FileManager({ cwd }: { cwd: string }) {
+// 폴더 이동용 링크: 새로고침 없이 클라이언트에서 처리 (⌘/Ctrl/휠 클릭은 브라우저 기본 동작 유지)
+function NavLink({ to, onNav, className, children, ...rest }: { to: string; onNav: (p: string) => void } & React.AnchorHTMLAttributes<HTMLAnchorElement>) {
+  return (
+    <a
+      href={href(to)} className={className}
+      onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onNav(to); }}
+      {...rest}
+    >{children}</a>
+  );
+}
+
+export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
+  // 현재 폴더는 클라이언트 상태로 관리하고 history API로 URL만 바꿈 → 서버 재렌더/깜빡임 없음
+  const [cwd, setCwd] = useState(initialCwd);
+  useEffect(() => { setCwd(initialCwd); }, [initialCwd]);
   const router = useRouter();
+  const nav = useCallback((p: string, replace = false) => {
+    if (p === cwd && !replace) return;
+    if (replace) window.history.replaceState(null, "", href(p)); else window.history.pushState(null, "", href(p));
+    setCwd(p);
+  }, [cwd]);
+  useEffect(() => {
+    const h = () => {
+      let p = "";
+      try { p = decodeURIComponent(location.pathname).replace(/^\/+|\/+$/g, ""); } catch {}
+      if (p === "system-logs") return; // 다른 페이지로의 이동은 Next가 처리
+      setCwd(p);
+    };
+    window.addEventListener("popstate", h);
+    return () => window.removeEventListener("popstate", h);
+  }, []);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [rootDirs, setRootDirs] = useState<string[]>([]);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -63,7 +92,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
   const load = useCallback(async () => {
     const res = await fetch(`/api/files?path=${encodeURIComponent(cwd)}`, { cache: "no-store" });
     if (res.status === 401) return router.refresh(); // 세션 만료 → 로그인 화면
-    if (!res.ok) return router.replace("/");
+    if (!res.ok) return nav("", true);
     setEntries((await res.json()).entries);
     if (view === "column" && cwd) {
       const parts = cwd.split("/");
@@ -71,13 +100,13 @@ export default function FileManager({ cwd }: { cwd: string }) {
       const lists = await Promise.all(paths.map((p) => fetch(`/api/files?path=${encodeURIComponent(p)}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : { entries: [] })).catch(() => ({ entries: [] }))));
       setAnc(paths.map((p, i) => ({ path: p, entries: lists[i].entries as Entry[] })));
     } else setAnc([]);
-  }, [cwd, router, view]);
+  }, [cwd, router, view, nav]);
   const loadRoot = useCallback(async () => {
     const res = await fetch("/api/files?path=", { cache: "no-store" });
     if (res.ok) setRootDirs(((await res.json()).entries as Entry[]).filter((e) => e.type === "dir").map((e) => e.name));
   }, []);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { loadRoot(); }, [loadRoot, cwd]);
+  useEffect(() => { loadRoot(); }, [loadRoot]);
   useEffect(() => {
     const p = pending.current; pending.current = null;
     setSel(new Set(p ? [p] : [])); setAnchor(p); setQuery(""); setQl(null); setRenaming(null);
@@ -183,7 +212,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
   }
 
   function open(e: Entry) {
-    if (e.type === "dir") router.push(href(full(e.name)));
+    if (e.type === "dir") nav(full(e.name));
     else window.location.assign(`/api/files?name=${encodeURIComponent(full(e.name))}`);
   }
   function download(e: Entry) {
@@ -405,7 +434,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
       items: [
         { label: "열기", hint: "⌘↓", disabled: !single, onClick: () => single && open(single) },
         { label: "미리보기", hint: "Space", disabled: !single, onClick: () => single && setQl(single.name) },
-        { label: "다운로드", disabled: !single || single.type === "dir", onClick: () => single && download(single) },
+        { label: single?.type === "dir" ? "압축하여 다운로드 (.zip)" : "다운로드", disabled: !single, onClick: () => single && download(single) },
         "sep",
         { label: "이름 변경", hint: "↩", disabled: !single, onClick: () => single && startRename(single.name) },
         { label: "복제", hint: "⌘D", onClick: () => duplicate(targets) },
@@ -453,9 +482,9 @@ export default function FileManager({ cwd }: { cwd: string }) {
         } else { setSel(new Set([x.name])); setAnchor(x.name); }
       };
       if (view === "column" && key === "arrowright" && one?.type === "dir") { ev.preventDefault(); open(one); }
-      else if (view === "column" && key === "arrowleft" && cwd) { ev.preventDefault(); pending.current = crumbs[crumbs.length - 1]; router.push(href(parent)); }
+      else if (view === "column" && key === "arrowleft" && cwd) { ev.preventDefault(); pending.current = crumbs[crumbs.length - 1]; nav(parent); }
       else if (mod && key === "arrowdown" && one) { ev.preventDefault(); open(one); }
-      else if (mod && key === "arrowup") { ev.preventDefault(); if (cwd) router.push(href(parent)); }
+      else if (mod && key === "arrowup") { ev.preventDefault(); if (cwd) nav(parent); }
       else if (key === "arrowdown" || (key === "arrowright" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx + 1); }
       else if (key === "arrowup" || (key === "arrowleft" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx - 1); }
       else if (key === "enter" && one) { ev.preventDefault(); startRename(one.name); }
@@ -520,14 +549,14 @@ export default function FileManager({ cwd }: { cwd: string }) {
     >
       <aside className="sidebar">
         <div className="side-title">즐겨찾기</div>
-        <Link href="/" className={`side-item ${cwd === "" ? "active" : ""} ${dropKey === "side:" ? "drop" : ""}`} {...dropProps("", "side:")}>
+        <NavLink to="" onNav={nav} className={`side-item ${cwd === "" ? "active" : ""} ${dropKey === "side:" ? "drop" : ""}`} {...dropProps("", "side:")}>
           <HomeIcon /> 홈
-        </Link>
+        </NavLink>
         {rootDirs.length > 0 && <div className="side-title">폴더</div>}
         {rootDirs.map((d) => (
-          <Link key={d} href={href(d)} className={`side-item ${cwd === d || cwd.startsWith(d + "/") ? "active" : ""} ${dropKey === "side:" + d ? "drop" : ""}`} {...dropProps(d, "side:" + d)}>
+          <NavLink key={d} to={d} onNav={nav} className={`side-item ${cwd === d || cwd.startsWith(d + "/") ? "active" : ""} ${dropKey === "side:" + d ? "drop" : ""}`} {...dropProps(d, "side:" + d)}>
             <FolderIcon size={16} /> <span>{d}</span>
-          </Link>
+          </NavLink>
         ))}
         <div className="side-title">시스템</div>
         <Link href="/system-logs" className="side-item"><LogIcon /> 로그</Link>
@@ -536,8 +565,8 @@ export default function FileManager({ cwd }: { cwd: string }) {
       <section className="main">
         <div className="toolbar">
           <div className="nav">
-            <button className="tb" title="뒤로" onClick={() => router.back()}>‹</button>
-            <button className="tb" title="앞으로" onClick={() => router.forward()}>›</button>
+            <button className="tb" title="뒤로" onClick={() => window.history.back()}>‹</button>
+            <button className="tb" title="앞으로" onClick={() => window.history.forward()}>›</button>
           </div>
           <div className="win-title"><FolderIcon size={18} /> <span>{title}</span></div>
           <div className="tools">
@@ -554,6 +583,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
             <button className="tb" title="새로운 폴더 (⇧⌘N)" onClick={newFolder}><NewFolderIcon /></button>
             <button className="tb" title="파일 업로드" disabled={uploading} onClick={() => fileInput.current?.click()}><UploadIcon /></button>
             <button className="tb text" disabled={uploading} onClick={() => dirInput.current?.click()}>폴더 업로드</button>
+            <button className="tb text" title="다운로드 (폴더는 zip으로)" disabled={!one} onClick={() => one && download(one)}>다운로드</button>
             <button className="tb" title="삭제 (⌫)" disabled={!selected.length} onClick={() => remove(selected)}><TrashIcon /></button>
             <label className="search-box"><SearchIcon /><input ref={searchRef} placeholder="검색" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
             <button className="tb text" onClick={logout}>로그아웃</button>
@@ -580,7 +610,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
                         <div
                           key={f.name}
                           className={`citem ${f.name === child ? "path" : ""} ${dropKey === "row:" + fp ? "drop" : ""}`}
-                          onClick={(e) => { e.stopPropagation(); if (f.type === "dir") router.push(href(fp)); else { pending.current = f.name; router.push(href(col.path)); } }}
+                          onClick={(e) => { e.stopPropagation(); if (f.type === "dir") nav(fp); else { pending.current = f.name; nav(col.path); } }}
                           onDoubleClick={() => f.type === "file" && window.location.assign(`/api/files?name=${encodeURIComponent(fp)}`)}
                           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
                           {...(f.type === "dir" ? dropProps(fp, "row:" + fp) : {})}
@@ -639,7 +669,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
                 <span className="c-kind">종류</span>
               </div>
               {cwd && (
-                <div className={`row item ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => router.push(href(parent))} {...dropProps(parent, "row:..")}>
+                <div className={`row item ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")}>
                   <span className="c-name"><FolderIcon size={18} /><span className="nm">..</span></span>
                   <span className="c-date" /><span className="c-size" /><span className="c-kind">상위 폴더</span>
                 </div>
@@ -663,7 +693,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
           ) : (
             <div className="grid">
               {cwd && (
-                <div className={`tile ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => router.push(href(parent))} {...dropProps(parent, "row:..")}>
+                <div className={`tile ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")}>
                   <FolderIcon size={56} /><span className="lbl">..</span>
                 </div>
               )}
@@ -689,13 +719,13 @@ export default function FileManager({ cwd }: { cwd: string }) {
 
         <footer className="statusbar">
           <nav className="pathbar">
-            <Link href="/" className={`crumb ${dropKey === "crumb:" ? "drop" : ""}`} {...dropProps("", "crumb:")}><HomeIcon /> 홈</Link>
+            <NavLink to="" onNav={nav} className={`crumb ${dropKey === "crumb:" ? "drop" : ""}`} {...dropProps("", "crumb:")}><HomeIcon /> 홈</NavLink>
             {crumbs.map((c, i) => {
               const p = crumbs.slice(0, i + 1).join("/");
               return (
                 <span key={p} className="crumb-wrap">
                   <span className="sep">›</span>
-                  <Link href={href(p)} className={`crumb ${dropKey === "crumb:" + p ? "drop" : ""}`} {...dropProps(p, "crumb:" + p)}><FolderIcon size={14} /> {c}</Link>
+                  <NavLink to={p} onNav={nav} className={`crumb ${dropKey === "crumb:" + p ? "drop" : ""}`} {...dropProps(p, "crumb:" + p)}><FolderIcon size={14} /> {c}</NavLink>
                 </span>
               );
             })}

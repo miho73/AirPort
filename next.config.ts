@@ -17,6 +17,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
+  serverExternalPackages: ["archiver"],
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
