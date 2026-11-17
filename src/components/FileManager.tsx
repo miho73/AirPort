@@ -17,7 +17,8 @@ type SortKey = "name" | "modified" | "size";
 // 이동 후 선택할 항목 이름. 페이지 이동 시 컴포넌트가 다시 마운트될 수 있어 모듈 수준에 보관
 const pending: { current: string | null } = { current: null };
 const DND = "application/x-airport";
-const CHUNK_SIZE = 32 * 1024 * 1024; // 조각 크기 (이보다 큰 파일만 조각 업로드)
+const CHUNK_SIZE = 32 * 1024 * 1024; // 조각 크기 (이보다 큰 파일만 조각 업로드, Cloudflare 100MB 제한 아래)
+const CHUNK_PARALLEL = 4; // 동시에 보내는 조각 수
 const newUploadId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`).slice(0, 64);
 
 export default function FileManager({ cwd }: { cwd: string }) {
@@ -45,7 +46,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const dirInput = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const xhrRef = useRef<Set<XMLHttpRequest>>(new Set()); // 진행 중인 요청들 (취소용)
   const cancelled = useRef(false);
   const uploading = prog !== null && !prog.finished;
 
@@ -242,13 +243,14 @@ export default function FileManager({ cwd }: { cwd: string }) {
   function xhrPut(url: string, body: Blob, onProgress: (loaded: number) => void) {
     return new Promise<{ status: number; text: string; kind?: undefined } | { kind: "network" | "timeout" | "abort"; status: number; text: string }>((resolve) => {
       const xhr = new XMLHttpRequest();
-      xhrRef.current = xhr;
+      xhrRef.current.add(xhr);
+      const done = <T,>(v: T) => { xhrRef.current.delete(xhr); resolve(v as never); };
       xhr.open("PUT", url);
       xhr.upload.onprogress = (e) => onProgress(e.loaded);
-      xhr.onload = () => resolve({ status: xhr.status, text: xhr.responseText });
-      xhr.onerror = () => resolve({ kind: "network", status: 0, text: "" });
-      xhr.ontimeout = () => resolve({ kind: "timeout", status: 0, text: "" });
-      xhr.onabort = () => resolve({ kind: "abort", status: 0, text: "" });
+      xhr.onload = () => done({ status: xhr.status, text: xhr.responseText });
+      xhr.onerror = () => done({ kind: "network", status: 0, text: "" });
+      xhr.ontimeout = () => done({ kind: "timeout", status: 0, text: "" });
+      xhr.onabort = () => done({ kind: "abort", status: 0, text: "" });
       xhr.send(body);
     });
   }
@@ -271,24 +273,52 @@ export default function FileManager({ cwd }: { cwd: string }) {
       return errMsg(r.text, r.status);
     }
 
+    // 조각을 병렬(CHUNK_PARALLEL개)로 전송: 순차 전송은 조각마다 TCP 연결/응답 대기로 속도가 크게 떨어짐
+    const postJson = (body: Record<string, unknown>) =>
+      fetch("/api/files", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+    const fail = async (r: Response | null, fallback: string) => {
+      if (r?.status === 401) { router.refresh(); return "세션이 만료되었습니다"; }
+      if (!r) return "서버에 연결할 수 없습니다";
+      return (await r.json().catch(() => ({}))).error ?? `${fallback} (${r.status})`;
+    };
+
     const id = newUploadId();
-    for (let offset = 0; offset < size; ) {
-      const end = Math.min(size, offset + CHUNK_SIZE);
-      for (let attempt = 0; ; attempt++) {
-        const r = await xhrPut(`${base}&uploadId=${id}&offset=${offset}&total=${size}`, item.file.slice(offset, end), (l) => onProgress(offset + l));
-        if (r.kind === "abort" || cancelled.current) return "취소됨";
-        if (r.status === 200) break;
-        if (r.status === 401) { router.refresh(); return "세션이 만료되었습니다"; }
-        const retryable = !!r.kind || r.status >= 500 || r.status === 400 || r.status === 408 || r.status === 429;
-        const msg = r.kind ? "연결이 끊겼습니다" : errMsg(r.text, r.status);
-        report(`chunk_failed: ${name}`, { name, size, offset, chunk: end - offset, attempt: attempt + 1, status: r.status, kind: r.kind ?? "http", elapsedMs: Date.now() - t0 });
-        if (!retryable || attempt >= 5) return `${msg} (${fmtSize(offset)} 지점에서 ${attempt + 1}회 실패)`;
-        await new Promise((res) => setTimeout(res, 1000 * 2 ** attempt)); // 1s,2s,4s,8s,16s
-        if (cancelled.current) return "취소됨";
+    const initRes = await postJson({ op: "chunk_init", name, total: size, uploadId: id });
+    if (!initRes?.ok) return fail(initRes, "업로드 시작 실패");
+
+    const offsets: number[] = [];
+    for (let o = 0; o < size; o += CHUNK_SIZE) offsets.push(o);
+    const loaded = new Array<number>(offsets.length).fill(0);
+    const sum = () => loaded.reduce((a, b) => a + b, 0);
+    let next = 0;
+    let failure: string | null = null;
+
+    const worker = async () => {
+      while (!failure && !cancelled.current) {
+        const i = next++;
+        if (i >= offsets.length) return;
+        const offset = offsets[i], end = Math.min(size, offset + CHUNK_SIZE);
+        for (let attempt = 0; ; attempt++) {
+          const r = await xhrPut(`${base}&uploadId=${id}&offset=${offset}&total=${size}`, item.file.slice(offset, end), (l) => { loaded[i] = l; onProgress(sum()); });
+          if (r.kind === "abort" || cancelled.current || failure) return;
+          if (r.status === 200) { loaded[i] = end - offset; onProgress(sum()); break; }
+          loaded[i] = 0;
+          if (r.status === 401) { router.refresh(); failure = "세션이 만료되었습니다"; return; }
+          const retryable = !!r.kind || r.status >= 500 || r.status === 400 || r.status === 408 || r.status === 429;
+          const msg = r.kind ? "연결이 끊겼습니다" : errMsg(r.text, r.status);
+          report(`chunk_failed: ${name}`, { name, size, offset, chunk: end - offset, attempt: attempt + 1, status: r.status, kind: r.kind ?? "http", elapsedMs: Date.now() - t0 });
+          if (!retryable || attempt >= 5) { failure = `${msg} (${fmtSize(offset)} 지점에서 ${attempt + 1}회 실패)`; return; }
+          await new Promise((res) => setTimeout(res, 1000 * 2 ** attempt)); // 1s,2s,4s,8s,16s
+        }
       }
-      offset = end;
-      onProgress(offset);
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(CHUNK_PARALLEL, offsets.length) }, worker));
+    if (cancelled.current) { xhrRef.current.forEach((x) => x.abort()); return "취소됨"; }
+    if (failure) { xhrRef.current.forEach((x) => x.abort()); return failure; }
+
+    const fin = await postJson({ op: "chunk_finish", name, uploadId: id });
+    if (!fin?.ok) return fail(fin, "업로드 마무리 실패");
+    onProgress(size);
     return null;
   }
 
@@ -702,7 +732,7 @@ export default function FileManager({ cwd }: { cwd: string }) {
           )}
           <div className="p-actions">
             {!prog.finished
-              ? <button className="tb text" onClick={() => { cancelled.current = true; xhrRef.current?.abort(); }}>취소</button>
+              ? <button className="tb text" onClick={() => { cancelled.current = true; xhrRef.current.forEach((x) => x.abort()); }}>취소</button>
               : <>{prog.errors.length > 0 && <Link href="/system-logs" className="tb text">로그 보기</Link>}<button className="tb text" onClick={() => setProg(null)}>닫기</button></>}
           </div>
         </div>

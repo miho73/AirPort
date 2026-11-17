@@ -201,20 +201,77 @@ export async function PUT(req: NextRequest) {
 }
 
 // ───────── 조각(chunk) 업로드 ─────────
-// 큰 파일을 한 번의 요청으로 보내면 프록시/CDN(예: Cloudflare 무료·Pro는 요청당 100MB)이나 중간 장비가
-// 연결을 끊어 ERR_CONNECTION_RESET이 납니다. 클라이언트가 파일을 작은 조각으로 나눠 순서대로 보내고,
-// 서버는 임시 파일의 offset 위치에 이어 씁니다. 조각이 실패하면 같은 offset을 다시 보내면(덮어쓰기) 됩니다.
+// 큰 파일을 한 번의 요청으로 보내면 프록시/CDN(예: Cloudflare 무료·Pro는 요청당 100MB)이 연결을 끊어
+// ERR_CONNECTION_RESET이 납니다. 클라이언트가 파일을 조각으로 나눠 "병렬로" 보내고(속도 확보),
+// 서버는 미리 크기를 잡아 둔 임시 파일의 offset 위치에 각 조각을 씁니다. 실패한 조각은 같은 offset을 다시 보내면 덮어씁니다.
+//   1) POST {op:"chunk_init", name, total, uploadId}   임시 파일 생성
+//   2) PUT  ?name&uploadId&offset&total (본문=조각)     조각 기록 (순서 무관)
+//   3) POST {op:"chunk_finish", name, uploadId}        모든 조각이 빠짐없이 도착했는지 확인 후 최종 파일로 확정
 const CHUNK_MAX = 64 * 1024 * 1024;
 const STALE_MS = 24 * 3600 * 1000;
+const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
+
+type Session = { rel: string; total: number; got: Map<number, number>; t0: number; touched: number };
+const gu = globalThis as unknown as { __uploads?: Map<string, Session> };
+const sessions = (gu.__uploads ??= new Map<string, Session>());
+const tmpOf = (id: string) => path.join(TMP_DIR, `chunk-${id}`);
 
 async function cleanStaleTmp() {
   try {
+    for (const [id, s] of sessions) if (Date.now() - s.touched > STALE_MS) sessions.delete(id);
     for (const f of await fsp.readdir(TMP_DIR)) {
       const p = path.join(TMP_DIR, f);
       const st = await fsp.stat(p).catch(() => null);
       if (st && Date.now() - st.mtimeMs > STALE_MS) await fsp.rm(p, { force: true });
     }
   } catch {}
+}
+
+async function chunkInit(req: NextRequest, b: Record<string, unknown>) {
+  const rel = safePath(b.name as string);
+  const total = Number(b.total);
+  const id = String(b.uploadId ?? "");
+  if (!rel || !ID_RE.test(id) || !Number.isSafeInteger(total) || total <= 0) return bad("invalid upload");
+  if (total > MAX_FILE_SIZE) return bad("file too large (max 5GB)", 413);
+  const dest = resolvePath(rel);
+  if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) return bad("같은 이름의 폴더가 있습니다", 409);
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  await fsp.mkdir(TMP_DIR, { recursive: true });
+  await cleanStaleTmp();
+  await fsp.writeFile(tmpOf(id), "");
+  await fsp.truncate(tmpOf(id), total); // 희소(sparse) 파일로 크기만 확보
+  sessions.set(id, { rel, total, got: new Map(), t0: Date.now(), touched: Date.now() });
+  log("info", "upload", "start", `${rel} (${fmt(total)}, chunked)`, { req, meta: { name: rel, size: total, chunked: true, ...proxyMeta(req) } });
+  return NextResponse.json({ ok: true });
+}
+
+async function chunkFinish(req: NextRequest, b: Record<string, unknown>) {
+  const id = String(b.uploadId ?? "");
+  const s = ID_RE.test(id) ? sessions.get(id) : undefined;
+  if (!s) return bad("업로드 세션이 없습니다. 처음부터 다시 시도하세요", 409);
+  // 조각이 겹치거나 빠짐없이 [0, total)을 덮는지 확인
+  let expect = 0;
+  for (const [o, l] of [...s.got].sort((x, y) => x[0] - y[0])) {
+    if (o !== expect) break;
+    expect += l;
+  }
+  if (expect !== s.total) {
+    log("warn", "upload", "incomplete", `${s.rel}: ${fmt(expect)} of ${fmt(s.total)} contiguous`, { req, meta: { file: s.rel, contiguous: expect, total: s.total, chunks: s.got.size } });
+    return bad("일부 조각이 도착하지 않았습니다", 409);
+  }
+  const tmp = tmpOf(id);
+  const st = await fsp.stat(tmp);
+  if (st.size !== s.total) return bad("size mismatch", 409);
+  const dest = resolvePath(s.rel);
+  if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) return bad("같은 이름의 폴더가 있습니다", 409);
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  await fsp.rename(tmp, dest);
+  sessions.delete(id);
+  const ms = Date.now() - s.t0;
+  log("info", "upload", "ok", `${s.rel} (${fmt(s.total)}, chunked, ${(ms / 1000).toFixed(1)}s)`, {
+    req, meta: { name: s.rel, bytes: s.total, ms, chunks: s.got.size, mbps: Number((s.total / 1048576 / Math.max(ms / 1000, 0.001)).toFixed(2)), chunked: true },
+  });
+  return NextResponse.json({ ok: true });
 }
 
 async function putChunk(req: NextRequest, rel: string) {
@@ -228,25 +285,16 @@ async function putChunk(req: NextRequest, rel: string) {
     log("warn", "upload", "rejected", `${rel}: ${reason}`, { req, meta: { status, offset, total, len: lenHeader, ...proxyMeta(req) } });
     return bad(msg, status);
   };
-  if (!/^[A-Za-z0-9-]{8,64}$/.test(id)) return reject("bad uploadId", "invalid uploadId", 400);
+  if (!ID_RE.test(id)) return reject("bad uploadId", "invalid uploadId", 400);
   if (![offset, total, len].every(Number.isSafeInteger) || offset < 0 || len <= 0 || total <= 0) return reject("bad chunk params", "invalid chunk", 400);
-  if (total > MAX_FILE_SIZE) return reject(`too large ${total}`, "file too large (max 5GB)", 413);
   if (len > CHUNK_MAX || offset + len > total) return reject("chunk out of range", "invalid chunk", 400);
+  const sess = sessions.get(id);
+  if (!sess || sess.rel !== rel || sess.total !== total) return reject("unknown upload session", "업로드 세션이 없습니다. 처음부터 다시 시도하세요", 409);
+  sess.touched = Date.now();
 
-  const dest = resolvePath(rel);
-  const tmp = path.join(TMP_DIR, `chunk-${id}`);
   const t0 = Date.now();
   let received = 0;
   try {
-    if (offset === 0) {
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.mkdir(TMP_DIR, { recursive: true });
-      await cleanStaleTmp();
-      log("info", "upload", "start", `${rel} (${fmt(total)}, chunked)`, { req, meta: { name: rel, size: total, chunked: true, ...proxyMeta(req) } });
-    } else {
-      const st = await fsp.stat(tmp).catch(() => null);
-      if (!st || st.size < offset) return reject("missing previous chunk", "이전 조각이 없습니다. 업로드를 처음부터 다시 시도하세요", 409);
-    }
     const counter = new Transform({
       transform(chunk, _e, cb) {
         received += chunk.length;
@@ -256,20 +304,11 @@ async function putChunk(req: NextRequest, rel: string) {
     await pipeline(
       Readable.fromWeb(req.body as import("node:stream/web").ReadableStream),
       counter,
-      fs.createWriteStream(tmp, { flags: offset === 0 ? "w" : "r+", start: offset }),
+      fs.createWriteStream(tmpOf(id), { flags: "r+", start: offset }),
     );
     if (received !== len) throw Object.assign(new Error(`incomplete chunk: ${received}/${len}`), { code: "INCOMPLETE" });
-
-    if (offset + len === total) {
-      const st = await fsp.stat(tmp);
-      if (st.size !== total) throw Object.assign(new Error(`size mismatch ${st.size}/${total}`), { code: "INCOMPLETE" });
-      if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) throw Object.assign(new Error("is a directory"), { code: "EISDIR" });
-      await fsp.mkdir(path.dirname(dest), { recursive: true });
-      await fsp.rename(tmp, dest);
-      const ms = Date.now() - (st.birthtimeMs || t0);
-      log("info", "upload", "ok", `${rel} (${fmt(total)}, chunked)`, { req, meta: { name: rel, bytes: total, ms, chunked: true } });
-    }
-    return NextResponse.json({ ok: true, received: offset + len });
+    sess.got.set(offset, len); // 재시도로 같은 offset이 다시 오면 덮어씀(멱등)
+    return NextResponse.json({ ok: true });
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     const meta = { file: rel, offset, chunkLen: len, received, total, ms: Date.now() - t0, ...errMeta(e) };
@@ -352,6 +391,9 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json({ ok: true, free });
     }
+
+    if (b.op === "chunk_init") return await chunkInit(req, b);
+    if (b.op === "chunk_finish") return await chunkFinish(req, b);
 
     if (b.op === "mkdir") {
       const rel = safePath(b.path as string);
