@@ -76,7 +76,7 @@ export default function FileManager() {
   return (
     <main className="wrap">
       <header>
-        <h1>AirPacket</h1>
+        <h1>Airport</h1>
         <button className="ghost" onClick={logout}>로그아웃</button>
       </header>
 

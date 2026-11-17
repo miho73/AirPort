@@ -1,15 +1,12 @@
 services:
-  airpacket:
+  airport:
     build: .
-    container_name: airpacket
+    container_name: airport
     ports:
-      - "3000:3000"
-    # 호스트 유저 권한으로 실행 (배포 워크플로가 DATA_UID/DATA_GID 주입)
+      - "41100:41100"
     user: "${DATA_UID:-1000}:${DATA_GID:-1000}"
     volumes:
-      # 배포 워크플로가 DATA_DIR_HOST=<유저 홈>/airpacket_data 로 지정
       - "${DATA_DIR_HOST:-./data}:/data"
     environment:
-      # HTTPS 뒤에서 운영할 때만 true (쿠키 Secure 플래그)
-      COOKIE_SECURE: "false"
+      COOKIE_SECURE: "true"
     restart: unless-stopped

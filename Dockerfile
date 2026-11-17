@@ -12,7 +12,7 @@ RUN npm run build
 FROM node:22-alpine AS run
 WORKDIR /app
 ENV NODE_ENV=production \
-    PORT=3000 \
+    PORT=41100 \
     HOSTNAME=0.0.0.0 \
     DATA_DIR=/data \
     NEXT_TELEMETRY_DISABLED=1
@@ -21,5 +21,5 @@ COPY --from=build /app/.next/static ./.next/static
 RUN mkdir -p /data && chown node:node /data
 USER node
 VOLUME /data
-EXPOSE 3000
+EXPOSE 41100
 CMD ["node", "server.js"]

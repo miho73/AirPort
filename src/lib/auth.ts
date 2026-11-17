@@ -1,3 +1,4 @@
+import "server-only"; // 클라이언트 번들에 import되면 빌드 실패
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
@@ -8,7 +9,7 @@ export const PASSWORD_HASH =
   "$2b$12$sKFseyCmvHqLvagJOM5nROmhyhIezfzIxtSefY7NYDRLDVqYqzc3e";
 
 export const SESSION_TTL_MS = 60 * 60 * 1000; // 1시간
-export const COOKIE_NAME = "airpacket_sid";
+export const COOKIE_NAME = "airport_sid";
 
 // 서버 메모리 세션 저장소 (재시작 시 모든 세션 만료)
 const g = globalThis as unknown as {
@@ -59,7 +60,7 @@ export function cookieOptions(expires: number) {
   return {
     httpOnly: true,
     sameSite: "strict" as const,
-    secure: process.env.COOKIE_SECURE === "true",
+    secure: process.env.COOKIE_SECURE !== "false", // 기본 켜짐 (HTTP 테스트 시에만 false)
     path: "/",
     expires: new Date(expires),
   };

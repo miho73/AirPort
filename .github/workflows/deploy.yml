@@ -1,4 +1,4 @@
-name: "Build and Deploy AirPacket"
+name: "Build and Deploy Airport"
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ on:
       - main
 
 concurrency:
-  group: airpacket-deploy
+  group: airport-deploy
   cancel-in-progress: false
 
 jobs:
@@ -30,7 +30,7 @@ jobs:
           if [ ! -d "$USER_HOME" ]; then
             echo "Home directory for $DATA_USER not found" >&2; exit 1
           fi
-          DATA_DIR_HOST="$USER_HOME/airpacket_data"
+          DATA_DIR_HOST="$USER_HOME/airport_data"
           mkdir -p "$DATA_DIR_HOST"
           {
             echo "DATA_DIR_HOST=$DATA_DIR_HOST"
@@ -39,7 +39,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build and (re)start container
-        run: docker compose -p airpacket up -d --build --remove-orphans
+        run: docker compose -p airport up -d --build --remove-orphans
 
       - name: Health check
         run: |
@@ -48,7 +48,7 @@ jobs:
             if [ "$code" = "200" ]; then echo "healthy"; exit 0; fi
             sleep 2
           done
-          docker compose -p airpacket logs --tail=50
+          docker compose -p airport logs --tail=50
           exit 1
 
       - name: Prune old images

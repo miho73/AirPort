@@ -30,7 +30,7 @@ export default function LoginForm() {
   return (
     <main className="center">
       <form className="card" onSubmit={submit}>
-        <h1>AirPacket</h1>
+        <h1>Airport</h1>
         <p className="muted">비밀번호를 입력하세요</p>
         <input
           type="password"
