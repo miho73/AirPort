@@ -106,7 +106,15 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   const [renameVal, setRenameVal] = useState("");
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [ql, setQl] = useState<string | null>(null);
+  const [qlFrom, setQlFrom] = useState({ dx: 0, dy: 24 }); // Quick Look이 커져 나올 시작 위치(선택한 항목 위치 − 화면 중앙)
   const [info, setInfo] = useState<string | null>(null);
+  const openQl = (name: string | null) => {
+    if (name) {
+      const el = document.querySelector(`[data-fname="${CSS.escape(name)}"]`);
+      if (el) { const r = el.getBoundingClientRect(); setQlFrom({ dx: r.left + r.width / 2 - window.innerWidth / 2, dy: r.top + r.height / 2 - window.innerHeight / 2 }); }
+    }
+    setQl(name);
+  };
   const [clip, setClip] = useState<string[]>([]);
   const [toast, setToast] = useState("");
   const [dropKey, setDropKey] = useState<string | null>(null);
@@ -226,7 +234,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   const pageT = { duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] };
   useEffect(() => {
     const p = pending.current; pending.current = null;
-    setSel(new Set(p ? [p] : [])); setAnchor(p); setQuery(""); setQl(null); setRenaming(null);
+    setSel(new Set(p ? [p] : [])); setAnchor(p); setQuery(""); openQl(null); setRenaming(null);
   }, [cwd]);
   useEffect(() => {
     try { const v = localStorage.getItem("airport_view"); if (v === "icon" || v === "list" || v === "column") setView(v); } catch {}
@@ -603,7 +611,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
       x: ev.clientX, y: ev.clientY,
       items: [
         { label: "열기", hint: "⌘↓", disabled: !single, onClick: () => single && open(single) },
-        { label: "미리보기", hint: "Space", disabled: !single, onClick: () => single && setQl(single.name) },
+        { label: "미리보기", hint: "Space", disabled: !single, onClick: () => single && openQl(single.name) },
         { label: single?.type === "dir" ? "압축하여 다운로드 (.zip)" : "다운로드", disabled: !single, onClick: () => single && download(single) },
         "sep",
         { label: "이름 변경", hint: "↩", disabled: !single, onClick: () => single && startRename(single.name) },
@@ -659,7 +667,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
       else if (key === "arrowdown" || (key === "arrowright" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx + 1); }
       else if (key === "arrowup" || (key === "arrowleft" && view === "icon")) { ev.preventDefault(); go(idx < 0 ? 0 : idx - 1); }
       else if (key === "enter" && one) { ev.preventDefault(); startRename(one.name); }
-      else if (key === " " && one) { ev.preventDefault(); setQl(one.name); }
+      else if (key === " " && one) { ev.preventDefault(); openQl(one.name); }
       else if ((key === "delete" || key === "backspace") && selected.length) { ev.preventDefault(); remove(selected); }
       else if (mod && key === "a") { ev.preventDefault(); setSel(new Set(shown.map((s) => s.name))); }
       else if (mod && key === "c" && selected.length) { ev.preventDefault(); setClip(selected.map((s) => full(s.name))); notify(`${selected.length}개 항목 복사됨`); }
@@ -690,7 +698,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   const qlStep = (d: number) => {
     const i = shown.findIndex((x) => x.name === ql);
     const n = shown[Math.max(0, Math.min(shown.length - 1, i + d))];
-    if (n) { setQl(n.name); setSel(new Set([n.name])); setAnchor(n.name); }
+    if (n) { openQl(n.name); setSel(new Set([n.name])); setAnchor(n.name); }
   };
 
   const nameCell = (f: Entry, size: number) =>
@@ -823,6 +831,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
                       {!ready ? <Skeleton /> : shown.map((f) => (
                         <div
                           key={f.name}
+                          data-fname={f.name}
                           className={`citem ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
                           onClick={(e) => { if (f.type === "dir" && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.stopPropagation(); open(f); } else clickItem(e, f.name); }}
                           onDoubleClick={() => f.type === "file" && open(f)}
@@ -857,7 +866,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
                       <div><dt>위치</dt><dd>/{cwd}</dd></div>
                     </dl>
                     <div className="pv-actions">
-                      <button className="tb text" onClick={() => setQl(one.name)}>미리보기</button>
+                      <button className="tb text" onClick={() => openQl(one.name)}>미리보기</button>
                       <button className="tb text" onClick={() => download(one)}>다운로드</button>
                     </div>
                   </motion.div>
@@ -890,6 +899,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
                   {shown.map((f, i) => (
                     <div
                       key={f.name}
+                      data-fname={f.name}
                       className={`row item ${sel.has(f.name) ? "sel" : ""} ${i % 2 ? "odd" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
                       onClick={(e) => clickItem(e, f.name)}
                       onDoubleClick={() => open(f)}
@@ -914,6 +924,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
                   {shown.map((f) => (
                     <div
                       key={f.name}
+                      data-fname={f.name}
                       className={`tile ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
                       onClick={(e) => clickItem(e, f.name)}
                       onDoubleClick={() => open(f)}
@@ -986,8 +997,12 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
-      {qlEntry && <QuickLook entry={qlEntry} path={full(qlEntry.name)} url={previewUrl(full(qlEntry.name), qlEntry.name)} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
-      {info && byName.get(info) && <InfoDialog entry={byName.get(info)!} path={full(info)} onClose={() => setInfo(null)} />}
+      <AnimatePresence>
+        {qlEntry && <QuickLook key="ql" from={qlFrom} entry={qlEntry} path={full(qlEntry.name)} url={previewUrl(full(qlEntry.name), qlEntry.name)} onClose={() => openQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
+      </AnimatePresence>
+      <AnimatePresence>
+        {info && byName.get(info) && <InfoDialog key="info" entry={byName.get(info)!} path={full(info)} onClose={() => setInfo(null)} />}
+      </AnimatePresence>
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

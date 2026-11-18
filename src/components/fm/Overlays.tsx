@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 import { Entry, FileIcon, FolderIcon, extOf, fmtDate, fmtSize, fmtStats, kindOf, previewKind, useFolderStats } from "./util";
 
 // 이미지 미리보기. 불러오지 못하면(예: 내장 미리보기가 없는 RAW) 아이콘으로 대체
@@ -46,7 +47,9 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
 }
 
 // Quick Look: 스페이스바로 이미지/영상/음성/텍스트 미리보기
-export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry: Entry; url: string; path: string; onClose: () => void; onPrev: () => void; onNext: () => void }) {
+export function QuickLook({ entry, url, path, from, onClose, onPrev, onNext }: { entry: Entry; url: string; path: string; from: { dx: number; dy: number }; onClose: () => void; onPrev: () => void; onNext: () => void }) {
+  const reduce = useReducedMotion();
+  const present = useIsPresent(); // 닫히는 애니메이션 중에는 키 입력을 가로채지 않음
   const stats = useFolderStats(entry.type === "dir" ? path : null);
   const kind = entry.type === "file" ? previewKind(entry.name) : null;
   const [text, setText] = useState<string | null>(null);
@@ -73,17 +76,26 @@ export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry
       else if (e.key === "ArrowLeft" || e.key === "ArrowUp") onPrev();
       else onNext();
     };
+    if (!present) return;
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
-  }, [onClose, onPrev, onNext]);
+  }, [onClose, onPrev, onNext, present]);
   return (
-    <div className="ql-back" onClick={onClose}>
-      <div className="ql" onClick={(e) => e.stopPropagation()}>
+    <motion.div className="ql-back" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: reduce ? 0 : 0.14 } }} transition={{ duration: reduce ? 0 : 0.18 }}>
+      {/* 선택한 파일이 있던 자리에서 커지며 나타나고, 닫을 때 그 자리로 돌아감 (Finder Quick Look 처럼) */}
+      <motion.div
+        className="ql" onClick={(e) => e.stopPropagation()}
+        initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.3, x: from.dx, y: from.dy }}
+        animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
+        exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.3, x: from.dx, y: from.dy, transition: { duration: 0.17, ease: "easeIn" } }}
+        transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 430, damping: 36, mass: 0.9 }}
+      >
         <div className="ql-title">
           <button className="ql-x" onClick={onClose} aria-label="닫기" />
           <span>{entry.name}</span>
         </div>
-        <div className="ql-body">
+        {/* ←/→로 다른 파일을 볼 때 내용이 부드럽게 바뀜 */}
+        <motion.div className="ql-body" key={entry.name} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduce ? 0 : 0.16 }}>
           {(kind === "image" || kind === "raw") && <PreviewImg src={url} name={entry.name} />}
           {kind === "video" && <video src={url} controls autoPlay />}
           {kind === "audio" && <audio src={url} controls autoPlay />}
@@ -97,14 +109,15 @@ export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry
                 : <p className="muted">이 형식은 미리볼 수 없습니다</p>}
             </div>
           )}
-        </div>
-      </div>
-    </div>
+        </motion.div>
+      </motion.div>
+    </motion.div>
   );
 }
 
 export function InfoDialog({ entry, path, onClose }: { entry: Entry; path: string; onClose: () => void }) {
   const stats = useFolderStats(entry.type === "dir" ? path : null);
+  const reduce = useReducedMotion();
   useEffect(() => {
     const k = (e: KeyboardEvent) => (e.key === "Escape" || e.key === "Enter") && onClose();
     window.addEventListener("keydown", k);
@@ -120,15 +133,20 @@ export function InfoDialog({ entry, path, onClose }: { entry: Entry; path: strin
     ["수정일", fmtDate(entry.modified)],
   ];
   return (
-    <div className="ql-back" onClick={onClose}>
-      <div className="infobox" onClick={(e) => e.stopPropagation()}>
+    <motion.div className="ql-back" onClick={onClose} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: reduce ? 0 : 0.12 } }} transition={{ duration: reduce ? 0 : 0.16 }}>
+      <motion.div
+        className="infobox" onClick={(e) => e.stopPropagation()}
+        initial={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.92, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: 4, transition: { duration: 0.12 } }}
+        transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 480, damping: 34 }}
+      >
         <div className="info-head">
           {entry.type === "dir" ? <FolderIcon size={48} /> : <FileIcon size={48} ext={extOf(entry.name)} />}
           <div><strong>{entry.name}</strong><div className="muted">{kindOf(entry)}{entry.type === "file" ? ` — ${fmtSize(entry.size)}` : stats && typeof stats === "object" ? ` — ${fmtSize(stats.bytes)}${stats.truncated ? " 이상" : ""}` : ""}</div></div>
         </div>
         <dl>{rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{v}</dd></div>))}</dl>
         <div className="info-actions"><button className="tb text" onClick={onClose}>확인</button></div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
