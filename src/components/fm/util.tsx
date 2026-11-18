@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { kindName } from "./kinds";
 
 export type Entry = { name: string; type: "dir" | "file"; size: number; modified: number };
 export type Item = { file: File; rel: string }; // rel: 현재 폴더 기준 상대 경로
@@ -23,27 +24,8 @@ export function fmtTime(s: number) {
 export const fmtDate = (ms: number) =>
   new Date(ms).toLocaleString("ko-KR", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 export const extOf = (n: string) => (n.includes(".") && !n.startsWith(".") ? n.split(".").pop()!.toLowerCase() : "");
-// 알려진 파일 형식 이름 (Finder의 "종류" 열처럼). 목록에 없으면 "확장자 문서"
-const KINDS: Record<string, string> = {
-  dng: "Adobe DNG 원시 사진", cr2: "Canon RAW 이미지", nef: "Nikon RAW 이미지", nrw: "Nikon RAW 이미지", arw: "Sony RAW 이미지",
-  orf: "Olympus RAW 이미지", pef: "Pentax RAW 이미지", srw: "Samsung RAW 이미지", rw2: "Panasonic RAW 이미지",
-  jpg: "JPEG 이미지", jpeg: "JPEG 이미지", png: "PNG 이미지", gif: "GIF 이미지", webp: "WebP 이미지", avif: "AVIF 이미지", heic: "HEIC 이미지", bmp: "BMP 이미지", tif: "TIFF 이미지", tiff: "TIFF 이미지", svg: "SVG 이미지", ico: "아이콘 이미지",
-  mp4: "MPEG-4 동영상", m4v: "MPEG-4 동영상", mov: "QuickTime 동영상", mkv: "Matroska 동영상", avi: "AVI 동영상", webm: "WebM 동영상",
-  mp3: "MP3 오디오", wav: "WAV 오디오", m4a: "MPEG-4 오디오", aac: "AAC 오디오", flac: "FLAC 오디오", ogg: "Ogg 오디오",
-  pdf: "PDF 문서", txt: "텍스트 문서", md: "Markdown 문서", csv: "CSV 문서", json: "JSON 문서", zip: "ZIP 압축 파일", gz: "GZ 압축 파일", "7z": "7-Zip 압축 파일", rar: "RAR 압축 파일",
-  doc: "Word 문서", docx: "Word 문서", xls: "Excel 문서", xlsx: "Excel 문서", ppt: "PowerPoint 문서", pptx: "PowerPoint 문서", hwp: "한글 문서", hwpx: "한글 문서",
-};
-// 동영상/사진은 "<형식> 동영상", "<형식> 사진"으로 표시 (Finder의 종류 열처럼)
-const VIDEO_KINDS: Record<string, string> = {
-  mp4: "MPEG-4", m4v: "MPEG-4", mov: "QuickTime", avi: "AVI", mkv: "Matroska", webm: "WebM", wmv: "Windows Media", flv: "Flash", ogv: "Ogg",
-  hevc: "HEVC", h265: "HEVC", "265": "HEVC", h264: "H.264", "264": "H.264", mpg: "MPEG", mpeg: "MPEG", mpe: "MPEG", vob: "DVD", "3gp": "3GP", "3g2": "3GP2",
-  mts: "AVCHD", m2ts: "AVCHD", mxf: "MXF", braw: "Blackmagic RAW", insv: "Insta360", lrv: "GoPro 저해상도", asf: "ASF", f4v: "Flash",
-};
-const PHOTO_KINDS: Record<string, string> = {
-  jpg: "JPEG", jpeg: "JPEG", jpe: "JPEG", jfif: "JPEG", png: "PNG", bmp: "BMP", heic: "HEIC", heif: "HEIF", gif: "GIF", webp: "WebP", avif: "AVIF",
-  tif: "TIFF", tiff: "TIFF", jp2: "JPEG 2000", jxl: "JPEG XL", psd: "Photoshop", raf: "Fujifilm RAW", cr3: "Canon RAW", rw2: "Panasonic RAW",
-};
-export const kindOf = (e: Entry) => (e.type === "dir" ? "폴더" : VIDEO_KINDS[extOf(e.name)] ? `${VIDEO_KINDS[extOf(e.name)]} 동영상` : PHOTO_KINDS[extOf(e.name)] ? `${PHOTO_KINDS[extOf(e.name)]} 사진` : KINDS[extOf(e.name)] ?? (extOf(e.name) ? `${extOf(e.name).toUpperCase()} 문서` : "문서"));
+// 종류 이름은 kinds.ts의 알려진 형식 표에서 찾고, 없으면 "XXX 문서"
+export const kindOf = (e: Entry) => (e.type === "dir" ? "폴더" : kindName(extOf(e.name)) ?? (extOf(e.name) ? `${extOf(e.name).toUpperCase()} 문서` : "문서"));
 export const href = (p: string) => "/" + p.split("/").filter(Boolean).map(encodeURIComponent).join("/");
 
 export const IMG = new Set(["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico"]);

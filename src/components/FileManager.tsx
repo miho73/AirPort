@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import {
   ColumnsIcon, Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, MAX_FILE_SIZE, NewFolderIcon, SearchIcon,
@@ -20,6 +21,46 @@ const DND = "application/x-airport";
 const CHUNK_SIZE = 32 * 1024 * 1024; // 조각 크기 (이보다 큰 파일만 조각 업로드, Cloudflare 100MB 제한 아래)
 const CHUNK_PARALLEL = 4; // 동시에 보내는 조각 수
 const newUploadId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`).slice(0, 64);
+
+// 단 보기에서 새 단은 오른쪽에서 들어오고, 사라지는 단은 오른쪽으로 빠짐
+const colV = {
+  enter: { opacity: 0, x: 26 },
+  center: { opacity: 1, x: 0 },
+  exit: { opacity: 0, x: 26 },
+};
+
+// 목록이 도착하기 전 자리 표시(스켈레톤). 120ms 뒤에야 보이므로 빠른 응답에서는 깜빡이지 않음
+function Skeleton() {
+  return (
+    <div className="skel" aria-hidden>
+      {[62, 80, 48, 70, 56, 76, 44].map((w, i) => <i key={i} style={{ width: `${w}%`, animationDelay: `${i * 60}ms` }} />)}
+    </div>
+  );
+}
+
+// 세로 구분선 드래그로 너비 조절 (포인터 캡처 → 빠르게 움직여도 놓치지 않음)
+function dragResize(e: React.PointerEvent, start: number, min: number, max: number, set: (w: number) => void, done: (w: number) => void) {
+  e.preventDefault();
+  e.stopPropagation();
+  const el = e.currentTarget as HTMLElement;
+  el.setPointerCapture(e.pointerId);
+  const x0 = e.clientX;
+  let last = start;
+  const move = (ev: PointerEvent) => { last = Math.max(min, Math.min(max, Math.round(start + ev.clientX - x0))); set(last); };
+  const up = () => {
+    el.removeEventListener("pointermove", move);
+    el.removeEventListener("pointerup", up);
+    el.removeEventListener("pointercancel", up);
+    done(last);
+  };
+  el.addEventListener("pointermove", move);
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+}
+const LIST_DEFAULT = [360, 170, 90, 150]; // 이름, 수정일, 크기, 종류
+const LIST_MIN = [120, 90, 60, 70];
+const COLW_DEFAULT = 240;
+const lsSet = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
 // 폴더 이동용 링크: 새로고침 없이 클라이언트에서 처리 (⌘/Ctrl/휠 클릭은 브라우저 기본 동작 유지)
 function NavLink({ to, onNav, className, children, ...rest }: { to: string; onNav: (p: string) => void } & React.AnchorHTMLAttributes<HTMLAnchorElement>) {
@@ -52,12 +93,12 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     window.addEventListener("popstate", h);
     return () => window.removeEventListener("popstate", h);
   }, []);
-  const [entries, setEntries] = useState<Entry[]>([]);
   const [rootDirs, setRootDirs] = useState<string[]>([]);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [anchor, setAnchor] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "icon" | "column">("list");
-  const [anc, setAnc] = useState<{ path: string; entries: Entry[] }[]>([]); // 열 보기: 상위 폴더들의 목록
+  const [lcols, setLcols] = useState<number[]>(LIST_DEFAULT); // 목록 보기 열 너비
+  const [colW, setColW] = useState(COLW_DEFAULT); // 단 보기 한 단의 너비
   const colsRef = useRef<HTMLDivElement>(null);
   const [sort, setSort] = useState<{ key: SortKey; asc: boolean }>({ key: "name", asc: true });
   const [query, setQuery] = useState("");
@@ -82,31 +123,107 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   const full = useCallback((n: string) => (cwd ? `${cwd}/${n}` : n), [cwd]);
   const parent = cwd.split("/").slice(0, -1).join("/");
   const crumbs = cwd ? cwd.split("/") : [];
+  // 단 보기: 루트부터 현재 폴더 바로 위까지의 폴더들 (목록은 캐시에서)
+  const ancPaths = view === "column" && cwd ? ["", ...crumbs.slice(0, -1).map((_, i) => crumbs.slice(0, i + 1).join("/"))] : [];
 
   const notify = useCallback((m: string) => {
     setToast(m);
     setTimeout(() => setToast((t) => (t === m ? "" : t)), 4000);
   }, []);
 
-  // ───────── 데이터 로딩 ─────────
-  const load = useCallback(async () => {
-    const res = await fetch(`/api/files?path=${encodeURIComponent(cwd)}`, { cache: "no-store" });
-    if (res.status === 401) return router.refresh(); // 세션 만료 → 로그인 화면
-    if (!res.ok) return nav("", true);
-    setEntries((await res.json()).entries);
-    if (view === "column" && cwd) {
-      const parts = cwd.split("/");
-      const paths = ["", ...parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"))]; // "", a, a/b … (cwd 자신은 제외)
-      const lists = await Promise.all(paths.map((p) => fetch(`/api/files?path=${encodeURIComponent(p)}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : { entries: [] })).catch(() => ({ entries: [] }))));
-      setAnc(paths.map((p, i) => ({ path: p, entries: lists[i].entries as Entry[] })));
-    } else setAnc([]);
-  }, [cwd, router, view, nav]);
+  // ───────── 데이터 로딩 (캐시 + 미리 가져오기) ─────────
+  // 폴더 이동이 끊겨 보이는 원인은 "목록 요청 → 응답 → 표시" 지연입니다. 이를 가리기 위해
+  //  ① 이미 본 폴더는 캐시로 즉시 표시하고 뒤에서 갱신(stale-while-revalidate)
+  //  ② 폴더 위에 마우스를 올리면 미리 가져옴(prefetch)
+  //  ③ 아직 없으면 이전 화면을 흐리게 유지하고 얇은 진행선을 보이다가, 도착하면 애니메이션으로 전환
+  const [data, setData] = useState<{ path: string | null; entries: Entry[] }>({ path: null, entries: [] });
+  const cache = useRef(new Map<string, { t: number; entries: Entry[] }>());
+  const inflight = useRef(new Map<string, Promise<Entry[] | "missing" | null>>());
+  const [, bumpCache] = useState(0);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
+
+  const fetchList = useCallback((path: string, fresh = false): Promise<Entry[] | "missing" | null> => {
+    const hit = cache.current.get(path);
+    if (!fresh && hit && Date.now() - hit.t < 15_000) return Promise.resolve(hit.entries);
+    const key = path + (fresh ? "\0fresh" : "");
+    const running = inflight.current.get(key);
+    if (running) return running;
+    const p = fetch(`/api/files?path=${encodeURIComponent(path)}`, { cache: "no-store" })
+      .then(async (res): Promise<Entry[] | "missing" | null> => {
+        if (res.status === 401) { router.refresh(); return null; } // 세션 만료 → 로그인 화면
+        if (res.status === 404 || res.status === 400) return "missing";
+        if (!res.ok) return null;
+        const entries = (await res.json()).entries as Entry[];
+        cache.current.set(path, { t: Date.now(), entries });
+        if (cache.current.size > 200) cache.current.delete(cache.current.keys().next().value!);
+        bumpCache((n) => n + 1);
+        return entries;
+      })
+      .catch(() => null)
+      .finally(() => inflight.current.delete(key));
+    inflight.current.set(key, p);
+    return p;
+  }, [router]);
+
+  const load = useCallback(async (swr = false) => {
+    const at = cwd;
+    if (!swr) cache.current.forEach((v) => { v.t = 0; }); // 파일을 바꾼 뒤: 캐시는 일단 보여주되 오래된 것으로 표시 → 다시 가져옴
+    const cached = swr ? cache.current.get(at) : undefined;
+    if (cached) setData({ path: at, entries: cached.entries }); // 캐시가 있으면 즉시 표시
+    if (!(cached && Date.now() - cached.t < 3000)) {
+      const r = await fetchList(at, true);
+      if (cwdRef.current !== at) return; // 그 사이 다른 폴더로 이동함
+      if (r === "missing") return nav("", true);
+      if (r) setData({ path: at, entries: r });
+    }
+    if (view === "column" && at) { // 단 보기: 상위 폴더 목록도 확보
+      const parts = at.split("/");
+      ["", ...parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"))].forEach((p) => { fetchList(p); });
+    }
+  }, [cwd, view, nav, fetchList]);
   const loadRoot = useCallback(async () => {
-    const res = await fetch("/api/files?path=", { cache: "no-store" });
-    if (res.ok) setRootDirs(((await res.json()).entries as Entry[]).filter((e) => e.type === "dir").map((e) => e.name));
-  }, []);
-  useEffect(() => { load(); }, [load]);
+    const r = await fetchList("", true);
+    if (Array.isArray(r)) setRootDirs(r.filter((e) => e.type === "dir").map((e) => e.name));
+  }, [fetchList]);
+  useEffect(() => { load(true); }, [load]);
   useEffect(() => { loadRoot(); }, [loadRoot]);
+
+  // 폴더 위에 마우스를 잠시 올리면 목록을 미리 가져옴
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverProps = (path: string) => ({
+    onPointerEnter: () => {
+      if (path === cwd) return;
+      if (hoverTimer.current) clearTimeout(hoverTimer.current);
+      hoverTimer.current = setTimeout(() => { fetchList(path); }, 80);
+    },
+    onPointerLeave: () => { if (hoverTimer.current) clearTimeout(hoverTimer.current); },
+  });
+
+  // 지금 폴더의 목록: 로드된 것 → 캐시 → (없으면) 이전 폴더 목록을 흐리게 유지
+  const hit = cache.current.get(cwd);
+  const current = data.path === cwd ? data.entries : hit?.entries ?? null;
+  const ready = current !== null;
+  const entries = current ?? data.entries;
+  const listKey = ready ? cwd : data.path ?? "·";
+  const anc = ancPaths.map((p) => ({ path: p, entries: cache.current.get(p)?.entries ?? null }));
+
+  // 이동 방향(들어가기 +1 / 올라가기 -1 / 그 외 0)에 따라 슬라이드 방향 결정
+  const reduceMotion = useReducedMotion();
+  const lastCwd = useRef(cwd);
+  const dirRef = useRef(0);
+  if (lastCwd.current !== cwd) {
+    const was = lastCwd.current;
+    dirRef.current = cwd !== was && cwd.startsWith(was ? was + "/" : "") ? 1 : was.startsWith(cwd ? cwd + "/" : "") ? -1 : 0;
+    lastCwd.current = cwd;
+  }
+  const SLIDE = reduceMotion ? 0 : 22;
+  const pageV = {
+    enter: (d: number) => ({ opacity: 0, x: d * SLIDE }),
+    center: { opacity: 1, x: 0 },
+    exit: (d: number) => ({ opacity: 0, x: -d * SLIDE * 0.6 }),
+  };
+  const pageT = { duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] };
   useEffect(() => {
     const p = pending.current; pending.current = null;
     setSel(new Set(p ? [p] : [])); setAnchor(p); setQuery(""); setQl(null); setRenaming(null);
@@ -114,6 +231,25 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   useEffect(() => {
     try { const v = localStorage.getItem("airport_view"); if (v === "icon" || v === "list" || v === "column") setView(v); } catch {}
   }, []);
+  useEffect(() => {
+    try {
+      const l = JSON.parse(localStorage.getItem("airport_list_cols") ?? "null");
+      if (Array.isArray(l) && l.length === 4 && l.every((n) => typeof n === "number")) setLcols(l);
+      const c = Number(JSON.parse(localStorage.getItem("airport_col_w") ?? "null"));
+      if (c >= 140 && c <= 600) setColW(c);
+    } catch {}
+  }, []);
+  const resizeListCol = (e: React.PointerEvent, i: number) =>
+    dragResize(e, lcols[i], LIST_MIN[i], 1200, (w) => setLcols((p) => p.map((x, j) => (j === i ? w : x))), (w) => {
+      const n = lcols.map((x, j) => (j === i ? w : x)); lsSet("airport_list_cols", n);
+    });
+  const resetListCol = (i: number) => setLcols((p) => { const n = p.map((x, j) => (j === i ? LIST_DEFAULT[i] : x)); lsSet("airport_list_cols", n); return n; });
+  const colGrip = (
+    <i className="vgrip" title="드래그하여 단 너비 조절 · 더블클릭하면 초기화"
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => dragResize(e, colW, 140, 600, setColW, (w) => lsSet("airport_col_w", w))}
+      onDoubleClick={() => { setColW(COLW_DEFAULT); lsSet("airport_col_w", COLW_DEFAULT); }} />
+  );
   const changeView = (v: "list" | "icon" | "column") => { setView(v); try { localStorage.setItem("airport_view", v); } catch {} };
 
   const shown = useMemo(() => {
@@ -502,7 +638,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     const h = (ev: KeyboardEvent) => {
       const t = ev.target as HTMLElement | null;
       if (t?.closest("input,textarea,select")) return;
-      if (info || ev.defaultPrevented) return; // Quick Look 등이 이미 처리한 키는 무시
+      if (!ready || info || ev.defaultPrevented) return; // Quick Look 등이 이미 처리한 키는 무시
       if (ev.repeat && ev.key === " ") return; // 스페이스를 누르고 있을 때 깜빡이며 열리고 닫히는 것 방지
       const mod = ev.metaKey || ev.ctrlKey;
       const key = ev.key.toLowerCase();
@@ -584,12 +720,12 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     >
       <aside className="sidebar">
         <div className="side-title">즐겨찾기</div>
-        <NavLink to="" onNav={nav} className={`side-item ${cwd === "" ? "active" : ""} ${dropKey === "side:" ? "drop" : ""}`} {...dropProps("", "side:")}>
+        <NavLink to="" onNav={nav} className={`side-item ${cwd === "" ? "active" : ""} ${dropKey === "side:" ? "drop" : ""}`} {...dropProps("", "side:")} {...hoverProps("")}>
           <HomeIcon /> 홈
         </NavLink>
         {rootDirs.length > 0 && <div className="side-title">폴더</div>}
         {rootDirs.map((d) => (
-          <NavLink key={d} to={d} onNav={nav} className={`side-item ${cwd === d || cwd.startsWith(d + "/") ? "active" : ""} ${dropKey === "side:" + d ? "drop" : ""}`} {...dropProps(d, "side:" + d)}>
+          <NavLink key={d} to={d} onNav={nav} className={`side-item ${cwd === d || cwd.startsWith(d + "/") ? "active" : ""} ${dropKey === "side:" + d ? "drop" : ""}`} {...dropProps(d, "side:" + d)} {...hoverProps(d)}>
             <FolderIcon size={16} /> <span>{d}</span>
           </NavLink>
         ))}
@@ -639,134 +775,174 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
           />
         </div>
 
-        <div className="content" onClick={() => setSel(new Set())} onContextMenu={bgMenu}>
+        <div className={`content ${ready ? "" : "loading"}`} onClick={() => setSel(new Set())} onContextMenu={bgMenu}>
+          {/* 느린 요청일 때만(120ms 뒤) 위쪽에 얇은 진행선 */}
+          <AnimatePresence>
+            {!ready && (
+              <motion.div
+                className="loadbar" key="loadbar"
+                initial={{ opacity: 0, scaleX: 0 }} animate={{ opacity: 1, scaleX: 0.85 }} exit={{ opacity: 0, scaleX: 1 }}
+                transition={{ opacity: { delay: 0.12, duration: 0.15 }, scaleX: { duration: 1.4, ease: "easeOut" } }}
+              />
+            )}
+          </AnimatePresence>
+
           {view === "column" ? (
-            <div className="cols" ref={colsRef}>
-              {anc.map((col, k) => {
-                const child = crumbs[k]; // 이 단에서 현재 경로가 지나가는 항목
-                return (
-                  <div className="col" key={col.path || "/"}>
-                    {sortList(col.entries).map((f) => {
-                      const fp = col.path ? `${col.path}/${f.name}` : f.name;
-                      return (
+            <div className="cols" ref={colsRef} style={{ ["--colw" as string]: `${colW}px` }}>
+              <AnimatePresence initial={false} mode="popLayout" custom={dirRef.current}>
+                {[
+                  ...anc.map((col, k) => {
+                    const child = crumbs[k]; // 이 단에서 현재 경로가 지나가는 항목
+                    return (
+                      <motion.div className="colwrap" key={col.path || "/"} custom={dirRef.current} variants={colV} initial="enter" animate="center" exit="exit" transition={pageT}>
+                        <div className="col">
+                          {col.entries === null ? <Skeleton /> : sortList(col.entries).map((f) => {
+                            const fp = col.path ? `${col.path}/${f.name}` : f.name;
+                            return (
+                              <div
+                                key={f.name}
+                                className={`citem ${f.name === child ? "path" : ""} ${dropKey === "row:" + fp ? "drop" : ""}`}
+                                onClick={(e) => { e.stopPropagation(); if (f.type === "dir") nav(fp); else { pending.current = f.name; nav(col.path); } }}
+                                onDoubleClick={() => f.type === "file" && window.location.assign(`/api/files?name=${encodeURIComponent(fp)}`)}
+                                onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+                                {...(f.type === "dir" ? { ...dropProps(fp, "row:" + fp), ...hoverProps(fp) } : {})}
+                              >
+                                {f.type === "dir" ? <FolderIcon size={16} /> : <FileIcon size={16} />}
+                                <span className="nm">{f.name}</span>
+                                {f.type === "dir" && <span className="chev">›</span>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {colGrip}
+                      </motion.div>
+                    );
+                  }),
+                  <motion.div className="colwrap" key={cwd || "/"} custom={dirRef.current} variants={colV} initial="enter" animate="center" exit="exit" transition={pageT}>
+                    <div className="col active">
+                      {!ready ? <Skeleton /> : shown.map((f) => (
                         <div
                           key={f.name}
-                          className={`citem ${f.name === child ? "path" : ""} ${dropKey === "row:" + fp ? "drop" : ""}`}
-                          onClick={(e) => { e.stopPropagation(); if (f.type === "dir") nav(fp); else { pending.current = f.name; nav(col.path); } }}
-                          onDoubleClick={() => f.type === "file" && window.location.assign(`/api/files?name=${encodeURIComponent(fp)}`)}
-                          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
-                          {...(f.type === "dir" ? dropProps(fp, "row:" + fp) : {})}
+                          className={`citem ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
+                          onClick={(e) => { if (f.type === "dir" && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.stopPropagation(); open(f); } else clickItem(e, f.name); }}
+                          onDoubleClick={() => f.type === "file" && open(f)}
+                          onContextMenu={(e) => itemMenu(e, f)}
+                          {...itemDnD(f)}
+                          {...(f.type === "dir" ? hoverProps(full(f.name)) : {})}
                         >
                           {f.type === "dir" ? <FolderIcon size={16} /> : <FileIcon size={16} />}
-                          <span className="nm">{f.name}</span>
+                          {nameCell(f, 16)}
                           {f.type === "dir" && <span className="chev">›</span>}
                         </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-              <div className="col active" key={cwd || "/"}>
-                {shown.map((f) => (
-                  <div
-                    key={f.name}
-                    className={`citem ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
-                    onClick={(e) => { if (f.type === "dir" && !e.metaKey && !e.ctrlKey && !e.shiftKey) { e.stopPropagation(); open(f); } else clickItem(e, f.name); }}
-                    onDoubleClick={() => f.type === "file" && open(f)}
-                    onContextMenu={(e) => itemMenu(e, f)}
-                    {...itemDnD(f)}
+                      ))}
+                      {ready && shown.length === 0 && <div className="col-empty">{query ? "검색 결과 없음" : "비어 있음"}</div>}
+                    </div>
+                    {colGrip}
+                  </motion.div>,
+                ]}
+              </AnimatePresence>
+              <AnimatePresence initial={false}>
+                {ready && one && one.type === "file" && (
+                  <motion.div
+                    className="col preview" key="preview" onClick={(e) => e.stopPropagation()}
+                    initial={{ opacity: 0, x: reduceMotion ? 0 : 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ duration: reduceMotion ? 0 : 0.16 }}
                   >
-                    {f.type === "dir" ? <FolderIcon size={16} /> : <FileIcon size={16} />}
-                    {nameCell(f, 16)}
-                    {f.type === "dir" && <span className="chev">›</span>}
-                  </div>
-                ))}
-                {shown.length === 0 && <div className="col-empty">{query ? "검색 결과 없음" : "비어 있음"}</div>}
-              </div>
-              {one && one.type === "file" && (
-                <div className="col preview" onClick={(e) => e.stopPropagation()}>
-                  {previewKind(one.name) === "image" || previewKind(one.name) === "raw"
-                    ? <PreviewImg src={previewUrl(full(one.name), one.name)} name={one.name} />
-                    : <FileIcon size={96} ext={extOf(one.name)} />}
-                  <strong className="pv-name">{one.name}</strong>
-                  <div className="muted">{kindOf(one)} — {fmtSize(one.size)}</div>
-                  <dl>
-                    <div><dt>수정일</dt><dd>{fmtDate(one.modified)}</dd></div>
-                    <div><dt>위치</dt><dd>/{cwd}</dd></div>
-                  </dl>
-                  <div className="pv-actions">
-                    <button className="tb text" onClick={() => setQl(one.name)}>미리보기</button>
-                    <button className="tb text" onClick={() => download(one)}>다운로드</button>
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : view === "list" ? (
-            <div className="list">
-              <div className="row head">
-                <button className="c-name" onClick={(e) => { e.stopPropagation(); sortBy("name"); }}>이름{arrow("name")}</button>
-                <button className="c-date" onClick={(e) => { e.stopPropagation(); sortBy("modified"); }}>수정일{arrow("modified")}</button>
-                <button className="c-size" onClick={(e) => { e.stopPropagation(); sortBy("size"); }}>크기{arrow("size")}</button>
-                <span className="c-kind">종류</span>
-              </div>
-              {cwd && (
-                <div className={`row item ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")}>
-                  <span className="c-name"><FolderIcon size={18} /><span className="nm">..</span></span>
-                  <span className="c-date" /><span className="c-size" /><span className="c-kind">상위 폴더</span>
-                </div>
-              )}
-              {shown.map((f, i) => (
-                <div
-                  key={f.name}
-                  className={`row item ${sel.has(f.name) ? "sel" : ""} ${i % 2 ? "odd" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
-                  onClick={(e) => clickItem(e, f.name)}
-                  onDoubleClick={() => open(f)}
-                  onContextMenu={(e) => itemMenu(e, f)}
-                  {...itemDnD(f)}
-                >
-                  <span className="c-name">{f.type === "dir" ? <FolderIcon size={18} /> : <FileIcon size={18} />}{nameCell(f, 18)}</span>
-                  <span className="c-date">{fmtDate(f.modified)}</span>
-                  <span className="c-size">{f.type === "dir" ? "--" : fmtSize(f.size)}</span>
-                  <span className="c-kind">{kindOf(f)}</span>
-                </div>
-              ))}
+                    {previewKind(one.name) === "image" || previewKind(one.name) === "raw"
+                      ? <PreviewImg src={previewUrl(full(one.name), one.name)} name={one.name} />
+                      : <FileIcon size={96} ext={extOf(one.name)} />}
+                    <strong className="pv-name">{one.name}</strong>
+                    <div className="muted">{kindOf(one)} — {fmtSize(one.size)}</div>
+                    <dl>
+                      <div><dt>수정일</dt><dd>{fmtDate(one.modified)}</dd></div>
+                      <div><dt>위치</dt><dd>/{cwd}</dd></div>
+                    </dl>
+                    <div className="pv-actions">
+                      <button className="tb text" onClick={() => setQl(one.name)}>미리보기</button>
+                      <button className="tb text" onClick={() => download(one)}>다운로드</button>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
           ) : (
-            <div className="grid">
-              {cwd && (
-                <div className={`tile ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")}>
-                  <FolderIcon size={56} /><span className="lbl">..</span>
-                </div>
-              )}
-              {shown.map((f) => (
-                <div
-                  key={f.name}
-                  className={`tile ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
-                  onClick={(e) => clickItem(e, f.name)}
-                  onDoubleClick={() => open(f)}
-                  onContextMenu={(e) => itemMenu(e, f)}
-                  {...itemDnD(f)}
+            <AnimatePresence initial={false} mode="popLayout" custom={dirRef.current}>
+              {view === "list" ? (
+                <motion.div
+                  key={`list:${listKey}`} className="list" custom={dirRef.current} variants={pageV} initial="enter" animate="center" exit="exit" transition={pageT}
+                  style={{ ["--lcols" as string]: lcols.map((w) => `${w}px`).join(" "), ["--ltotal" as string]: `${lcols.reduce((a, b) => a + b, 0) + 3 * 8 + 24}px` }}
                 >
-                  {f.type === "dir" ? <FolderIcon size={56} /> : <FileIcon size={56} ext={extOf(f.name)} />}
-                  <span className="lbl">{nameCell(f, 56)}</span>
-                </div>
-              ))}
-            </div>
+                  <div className="row head">
+                    {(["name", "modified", "size", "kind"] as const).map((k, i) => (
+                      <span key={k} className="hc">
+                        {k === "kind"
+                          ? <span className={`c-${k}`}>종류</span>
+                          : <button className={k === "modified" ? "c-date" : `c-${k}`} onClick={(e) => { e.stopPropagation(); sortBy(k); }}>{k === "name" ? "이름" : k === "modified" ? "수정일" : "크기"}{arrow(k)}</button>}
+                        <i className="vgrip" title="드래그하여 열 너비 조절 · 더블클릭하면 초기화" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => resizeListCol(e, i)} onDoubleClick={() => resetListCol(i)} />
+                      </span>
+                    ))}
+                  </div>
+                  {cwd && (
+                    <div className={`row item ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")} {...hoverProps(parent)}>
+                      <span className="c-name"><FolderIcon size={18} /><span className="nm">..</span></span>
+                      <span className="c-date" /><span className="c-size" /><span className="c-kind">상위 폴더</span>
+                    </div>
+                  )}
+                  {shown.map((f, i) => (
+                    <div
+                      key={f.name}
+                      className={`row item ${sel.has(f.name) ? "sel" : ""} ${i % 2 ? "odd" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
+                      onClick={(e) => clickItem(e, f.name)}
+                      onDoubleClick={() => open(f)}
+                      onContextMenu={(e) => itemMenu(e, f)}
+                      {...itemDnD(f)}
+                      {...(f.type === "dir" ? hoverProps(full(f.name)) : {})}
+                    >
+                      <span className="c-name">{f.type === "dir" ? <FolderIcon size={18} /> : <FileIcon size={18} />}{nameCell(f, 18)}</span>
+                      <span className="c-date">{fmtDate(f.modified)}</span>
+                      <span className="c-size">{f.type === "dir" ? "--" : fmtSize(f.size)}</span>
+                      <span className="c-kind">{kindOf(f)}</span>
+                    </div>
+                  ))}
+                </motion.div>
+              ) : (
+                <motion.div key={`grid:${listKey}`} className="grid" custom={dirRef.current} variants={pageV} initial="enter" animate="center" exit="exit" transition={pageT}>
+                  {cwd && (
+                    <div className={`tile ${dropKey === "row:.." ? "drop" : ""}`} onDoubleClick={() => nav(parent)} {...dropProps(parent, "row:..")} {...hoverProps(parent)}>
+                      <FolderIcon size={56} /><span className="lbl">..</span>
+                    </div>
+                  )}
+                  {shown.map((f) => (
+                    <div
+                      key={f.name}
+                      className={`tile ${sel.has(f.name) ? "sel" : ""} ${dropKey === "row:" + f.name ? "drop" : ""}`}
+                      onClick={(e) => clickItem(e, f.name)}
+                      onDoubleClick={() => open(f)}
+                      onContextMenu={(e) => itemMenu(e, f)}
+                      {...itemDnD(f)}
+                      {...(f.type === "dir" ? hoverProps(full(f.name)) : {})}
+                    >
+                      {f.type === "dir" ? <FolderIcon size={56} /> : <FileIcon size={56} ext={extOf(f.name)} />}
+                      <span className="lbl">{nameCell(f, 56)}</span>
+                    </div>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
           )}
-          {shown.length === 0 && view !== "column" && (
+          {ready && shown.length === 0 && view !== "column" && (
             <div className="empty">{query ? "검색 결과가 없습니다" : "이 폴더는 비어 있습니다"}<br /><small>{query ? "" : "파일이나 폴더를 끌어다 놓으세요 (파일당 최대 5GB)"}</small></div>
           )}
         </div>
 
         <footer className="statusbar">
           <nav className="pathbar">
-            <NavLink to="" onNav={nav} className={`crumb ${dropKey === "crumb:" ? "drop" : ""}`} {...dropProps("", "crumb:")}><HomeIcon /> 홈</NavLink>
+            <NavLink to="" onNav={nav} className={`crumb ${dropKey === "crumb:" ? "drop" : ""}`} {...dropProps("", "crumb:")} {...hoverProps("")}><HomeIcon /> 홈</NavLink>
             {crumbs.map((c, i) => {
               const p = crumbs.slice(0, i + 1).join("/");
               return (
                 <span key={p} className="crumb-wrap">
                   <span className="sep">›</span>
-                  <NavLink to={p} onNav={nav} className={`crumb ${dropKey === "crumb:" + p ? "drop" : ""}`} {...dropProps(p, "crumb:" + p)}><FolderIcon size={14} /> {c}</NavLink>
+                  <NavLink to={p} onNav={nav} className={`crumb ${dropKey === "crumb:" + p ? "drop" : ""}`} {...dropProps(p, "crumb:" + p)} {...hoverProps(p)}><FolderIcon size={14} /> {c}</NavLink>
                 </span>
               );
             })}
