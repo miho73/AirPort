@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Airport",
-  description: "간단한 파일 공유",
+  description: "File Airport",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
