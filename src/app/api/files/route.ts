@@ -93,6 +93,10 @@ export async function GET(req: NextRequest) {
     return bad("not found", 404);
   }
   const base = rel.split("/").pop()!;
+  if (q.get("stats") === "1") {
+    if (!st.isDirectory()) return bad("not a folder");
+    return NextResponse.json(await cachedFolderStats(p));
+  }
   if (st.isDirectory()) return zipFolder(req, p, rel, base);
   const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
   const inline = q.get("inline") === "1";
@@ -123,6 +127,47 @@ export async function GET(req: NextRequest) {
   };
   if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${st.size}`;
   return new NextResponse(stream, { status, headers });
+}
+
+// ───────── 폴더 통계(전체 용량·파일 수) ─────────
+// 폴더를 선택/미리보기할 때 한 번만 계산. 부담을 제한하기 위해 시간·항목 수 상한을 두고(넘으면 "이상"으로 표시),
+// 같은 폴더는 30초간 캐시하며 동시에 들어온 같은 요청은 하나로 합칩니다. 파일을 바꾸는 작업이 있으면 캐시를 비웁니다.
+const STATS_BUDGET_MS = Number(process.env.STATS_BUDGET_MS) || 4000;
+const STATS_MAX_ENTRIES = Number(process.env.STATS_MAX_ENTRIES) || 500_000;
+type FolderStats = { files: number; folders: number; bytes: number; truncated: boolean };
+const gs = globalThis as unknown as { __fstats?: Map<string, { t: number; v: Promise<FolderStats> }> };
+const statsCache = (gs.__fstats ??= new Map());
+
+async function computeFolderStats(root: string): Promise<FolderStats> {
+  const t0 = Date.now();
+  const out: FolderStats = { files: 0, folders: 0, bytes: 0, truncated: false };
+  const stack = [root];
+  while (stack.length) {
+    if (Date.now() - t0 > STATS_BUDGET_MS || out.files + out.folders >= STATS_MAX_ENTRIES) { out.truncated = true; break; }
+    const dir = stack.pop()!;
+    let ents: fs.Dirent[];
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    const files: string[] = [];
+    for (const e of ents) {
+      if (e.isDirectory()) { out.folders++; stack.push(path.join(dir, e.name)); }
+      else if (e.isFile()) files.push(path.join(dir, e.name)); // 심볼릭 링크 등은 제외(따라가지 않음)
+    }
+    for (let i = 0; i < files.length; i += 64) { // 동시 stat 수를 제한해 디스크/이벤트 루프 부담 억제
+      const sizes = await Promise.all(files.slice(i, i + 64).map((f) => fsp.lstat(f).then((st) => st.size).catch(() => 0)));
+      out.files += sizes.length;
+      for (const n of sizes) out.bytes += n;
+    }
+  }
+  return out;
+}
+
+function cachedFolderStats(abs: string): Promise<FolderStats> {
+  const hit = statsCache.get(abs);
+  if (hit && Date.now() - hit.t < 30_000) return hit.v;
+  if (statsCache.size > 200) statsCache.clear();
+  const v = computeFolderStats(abs);
+  statsCache.set(abs, { t: Date.now(), v });
+  return v;
 }
 
 // 이미 압축된 형식은 다시 압축해도 이득이 없으므로 저장(STORE)만 함 → CPU 절약, 속도 향상
@@ -166,6 +211,7 @@ function zipFolder(req: NextRequest, abs: string, rel: string, base: string) {
 // PUT /api/files?name=a/b/c.txt (본문: 원시 바이트) → 상위 폴더 자동 생성, 디스크로 스트리밍
 export async function PUT(req: NextRequest) {
   if (!(await isAuthenticated())) return unauthorized(req);
+  statsCache.clear();
   const raw = req.nextUrl.searchParams.get("name");
   const len = req.headers.get("content-length") === null ? null : Number(req.headers.get("content-length"));
   const reject = (reason: string, msg: string, status: number) => {
@@ -364,6 +410,7 @@ async function putChunk(req: NextRequest, rel: string) {
 // DELETE /api/files?name=a/b → 파일 또는 폴더(재귀) 삭제
 export async function DELETE(req: NextRequest) {
   if (!(await isAuthenticated())) return unauthorized(req);
+  statsCache.clear();
   if (!sameOrigin(req)) return bad("forbidden", 403);
   const rel = safePath(req.nextUrl.searchParams.get("name"));
   if (!rel) return bad("invalid name");
@@ -397,6 +444,7 @@ const absOf = (rel: string) => (rel === "" ? DATA_DIR : resolvePath(rel));
 export async function POST(req: NextRequest) {
   if (!(await isAuthenticated())) return unauthorized(req);
   if (!sameOrigin(req)) return bad("forbidden", 403);
+  statsCache.clear();
   let b: Record<string, unknown>;
   try {
     b = await req.json();

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ColumnsIcon, Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, MAX_FILE_SIZE, NewFolderIcon, SearchIcon,
-  TrashIcon, UploadIcon, extOf, fmtDate, fmtSize, fmtTime, href, kindOf, previewKind, walk,
+  TrashIcon, UploadIcon, extOf, fmtDate, fmtSize, fmtStats, fmtTime, href, kindOf, previewKind, useFolderStats, walk,
 } from "./fm/util";
 import { ContextMenu, InfoDialog, MenuItem, QuickLook } from "./fm/Overlays";
 
@@ -139,6 +139,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
   const byName = useMemo(() => new Map(entries.map((e) => [e.name, e])), [entries]);
   const selected = [...sel].map((n) => byName.get(n)).filter((e): e is Entry => !!e);
   const one = selected.length === 1 ? selected[0] : null;
+  const oneStats = useFolderStats(one?.type === "dir" ? full(one.name) : null); // 폴더 하나만 선택했을 때 전체 용량/파일 수
 
   // ───────── 서버 작업 ─────────
   async function op(body: Record<string, unknown>): Promise<boolean> {
@@ -731,7 +732,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
             })}
           </nav>
           <div className="count">
-            {selected.length === 1 ? `"${selected[0].name}" 선택됨${selected[0].type === "file" ? ` — ${fmtSize(selected[0].size)}` : ""}`
+            {selected.length === 1 ? `"${selected[0].name}" 선택됨${selected[0].type === "file" ? ` — ${fmtSize(selected[0].size)}` : oneStats ? ` — ${fmtStats(oneStats)}` : ""}`
               : selected.length > 1 ? `${selected.length}개 선택됨 (${entries.length}개 중)` : `${entries.length}개 항목`}
             {clip.length > 0 && ` · 복사됨 ${clip.length}`}
           </div>
@@ -769,7 +770,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
-      {qlEntry && <QuickLook entry={qlEntry} url={`/api/files?name=${encodeURIComponent(full(qlEntry.name))}&inline=1`} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
+      {qlEntry && <QuickLook entry={qlEntry} path={full(qlEntry.name)} url={`/api/files?name=${encodeURIComponent(full(qlEntry.name))}&inline=1`} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
       {info && byName.get(info) && <InfoDialog entry={byName.get(info)!} path={full(info)} onClose={() => setInfo(null)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Entry, FileIcon, FolderIcon, extOf, fmtDate, fmtSize, kindOf, previewKind } from "./util";
+import { Entry, FileIcon, FolderIcon, extOf, fmtDate, fmtSize, fmtStats, kindOf, previewKind, useFolderStats } from "./util";
 
 export type MenuItem = { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean } | "sep";
 
@@ -37,7 +37,8 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
 }
 
 // Quick Look: 스페이스바로 이미지/영상/음성/텍스트 미리보기
-export function QuickLook({ entry, url, onClose, onPrev, onNext }: { entry: Entry; url: string; onClose: () => void; onPrev: () => void; onNext: () => void }) {
+export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry: Entry; url: string; path: string; onClose: () => void; onPrev: () => void; onNext: () => void }) {
+  const stats = useFolderStats(entry.type === "dir" ? path : null);
   const kind = entry.type === "file" ? previewKind(entry.name) : null;
   const [text, setText] = useState<string | null>(null);
   useEffect(() => {
@@ -75,7 +76,9 @@ export function QuickLook({ entry, url, onClose, onPrev, onNext }: { entry: Entr
             <div className="ql-none">
               {entry.type === "dir" ? <FolderIcon size={96} /> : <FileIcon size={96} ext={extOf(entry.name)} />}
               <p>{kindOf(entry)}{entry.type === "file" ? ` — ${fmtSize(entry.size)}` : ""}</p>
-              <p className="muted">이 형식은 미리볼 수 없습니다</p>
+              {entry.type === "dir"
+                ? <p className="muted">{fmtStats(stats)}</p>
+                : <p className="muted">이 형식은 미리볼 수 없습니다</p>}
             </div>
           )}
         </div>
@@ -85,6 +88,7 @@ export function QuickLook({ entry, url, onClose, onPrev, onNext }: { entry: Entr
 }
 
 export function InfoDialog({ entry, path, onClose }: { entry: Entry; path: string; onClose: () => void }) {
+  const stats = useFolderStats(entry.type === "dir" ? path : null);
   useEffect(() => {
     const k = (e: KeyboardEvent) => (e.key === "Escape" || e.key === "Enter") && onClose();
     window.addEventListener("keydown", k);
@@ -92,7 +96,10 @@ export function InfoDialog({ entry, path, onClose }: { entry: Entry; path: strin
   }, [onClose]);
   const rows: [string, string][] = [
     ["종류", kindOf(entry)],
-    ["크기", entry.type === "dir" ? "--" : `${fmtSize(entry.size)} (${entry.size.toLocaleString("ko-KR")} 바이트)`],
+    ["크기", entry.type === "dir"
+      ? (stats && typeof stats === "object" ? `${fmtSize(stats.bytes)}${stats.truncated ? " 이상" : ""} (${stats.bytes.toLocaleString("ko-KR")} 바이트)` : fmtStats(stats) || "--")
+      : `${fmtSize(entry.size)} (${entry.size.toLocaleString("ko-KR")} 바이트)`],
+    ...(entry.type === "dir" ? ([["내용", stats && typeof stats === "object" ? fmtStats({ ...stats, bytes: 0 }).split(" · ")[0] : fmtStats(stats) || "--"]] as [string, string][]) : []),
     ["위치", "/" + path.split("/").slice(0, -1).join("/")],
     ["수정일", fmtDate(entry.modified)],
   ];
@@ -101,7 +108,7 @@ export function InfoDialog({ entry, path, onClose }: { entry: Entry; path: strin
       <div className="infobox" onClick={(e) => e.stopPropagation()}>
         <div className="info-head">
           {entry.type === "dir" ? <FolderIcon size={48} /> : <FileIcon size={48} ext={extOf(entry.name)} />}
-          <div><strong>{entry.name}</strong><div className="muted">{kindOf(entry)}{entry.type === "file" ? ` — ${fmtSize(entry.size)}` : ""}</div></div>
+          <div><strong>{entry.name}</strong><div className="muted">{kindOf(entry)}{entry.type === "file" ? ` — ${fmtSize(entry.size)}` : stats && typeof stats === "object" ? ` — ${fmtSize(stats.bytes)}${stats.truncated ? " 이상" : ""}` : ""}</div></div>
         </div>
         <dl>{rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd>{v}</dd></div>))}</dl>
         <div className="info-actions"><button className="tb text" onClick={onClose}>확인</button></div>

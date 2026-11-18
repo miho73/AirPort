@@ -1,4 +1,6 @@
-import React from "react";
+"use client";
+
+import React, { useEffect, useState } from "react";
 
 export type Entry = { name: string; type: "dir" | "file"; size: number; modified: number };
 export type Item = { file: File; rel: string }; // rel: 현재 폴더 기준 상대 경로
@@ -84,3 +86,32 @@ export const NewFolderIcon = () => <Svg><path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H
 export const UploadIcon = () => <Svg><path d="M8 11V3M5 6l3-3 3 3M3 11v2h10v-2" /></Svg>;
 export const LogIcon = () => <Svg><path d="M3 2.5h10v11H3zM5.5 6h5M5.5 8.5h5M5.5 11h3" /></Svg>;
 export const SearchIcon = () => <Svg><circle cx="7" cy="7" r="4" /><path d="M10 10l3.5 3.5" /></Svg>;
+
+export type FolderStats = { files: number; folders: number; bytes: number; truncated: boolean };
+
+// 폴더의 전체 용량/파일 수. 선택이 잠깐 머무를 때만 요청(방향키로 훑을 때 서버 부담 방지)하고, 선택이 바뀌면 취소
+export function useFolderStats(path: string | null): FolderStats | "loading" | "error" | null {
+  const [s, setS] = useState<FolderStats | "loading" | "error" | null>(null);
+  useEffect(() => {
+    if (!path) { setS(null); return; }
+    setS("loading");
+    const ac = new AbortController();
+    const t = setTimeout(() => {
+      fetch(`/api/files?name=${encodeURIComponent(path)}&stats=1`, { signal: ac.signal, cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then((j: FolderStats) => setS(j))
+        .catch(() => { if (!ac.signal.aborted) setS("error"); });
+    }, 250);
+    return () => { clearTimeout(t); ac.abort(); };
+  }, [path]);
+  return s;
+}
+
+// "1,234개 파일 · 5.2 GB" (상한을 넘으면 "이상")
+export function fmtStats(s: FolderStats | "loading" | "error" | null): string {
+  if (s === null) return "";
+  if (s === "loading") return "계산 중…";
+  if (s === "error") return "계산 실패";
+  const more = s.truncated ? " 이상" : "";
+  return `${s.files.toLocaleString("ko-KR")}${more}개 파일${s.folders ? `, 폴더 ${s.folders.toLocaleString("ko-KR")}${more}개` : ""} · ${fmtSize(s.bytes)}${more}`;
+}
