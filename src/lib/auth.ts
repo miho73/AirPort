@@ -8,7 +8,7 @@ import { cookies } from "next/headers";
 export const PASSWORD_HASH =
   "$2b$12$sKFseyCmvHqLvagJOM5nROmhyhIezfzIxtSefY7NYDRLDVqYqzc3e";
 
-export const SESSION_TTL_MS = 60 * 60 * 1000; // 1시간
+export const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4시간
 export const COOKIE_NAME = "airport_sid";
 
 // 서버 메모리 세션 저장소 (재시작 시 모든 세션 만료)
@@ -45,6 +45,20 @@ export function isValidSession(id: string | undefined): boolean {
     return false;
   }
   return true;
+}
+
+// 남은 시간(ms). 유효하지 않으면 null
+export function sessionRemaining(id: string | undefined): number | null {
+  if (!isValidSession(id)) return null;
+  return sessions.get(id!)! - Date.now();
+}
+
+// 인증 시간 연장: 지금부터 다시 SESSION_TTL_MS. 새 만료 시각을 반환(유효하지 않은 세션이면 null)
+export function extendSession(id: string | undefined): number | null {
+  if (!id || !isValidSession(id)) return null;
+  const expires = Date.now() + SESSION_TTL_MS;
+  sessions.set(id, expires);
+  return expires;
 }
 
 export async function isAuthenticated(): Promise<boolean> {

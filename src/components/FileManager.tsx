@@ -5,9 +5,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   ColumnsIcon, Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, MAX_FILE_SIZE, NewFolderIcon, SearchIcon,
-  TrashIcon, UploadIcon, extOf, fmtDate, fmtSize, fmtStats, fmtTime, href, kindOf, previewKind, useFolderStats, walk,
+  RefreshIcon, TrashIcon, UploadIcon, extOf, fmtDate, fmtHMS, fmtSize, fmtStats, fmtTime, href, kindOf, previewKind, previewUrl, useFolderStats, walk,
 } from "./fm/util";
-import { ContextMenu, InfoDialog, MenuItem, QuickLook } from "./fm/Overlays";
+import { ContextMenu, InfoDialog, MenuItem, PreviewImg, QuickLook } from "./fm/Overlays";
 
 type Progress = {
   totalBytes: number; doneBytes: number; fileCount: number; fileIndex: number;
@@ -153,6 +153,39 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     return true;
   }
   const refresh = () => { load(); loadRoot(); };
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshAll = async () => {
+    setRefreshing(true);
+    await Promise.all([load(), loadRoot()]);
+    setTimeout(() => setRefreshing(false), 350);
+  };
+
+  // ───────── 로그인 세션 남은 시간 / 연장 ─────────
+  const [remaining, setRemaining] = useState<number | null>(null);
+  const expiresAt = useRef<number | null>(null); // 클라이언트 시계 기준 만료 시각 (서버가 준 남은 시간으로 계산 → 시계 오차 무관)
+  const syncSession = useCallback(async (extend = false) => {
+    const r = await fetch("/api/session", { method: extend ? "POST" : "GET", cache: "no-store" }).catch(() => null);
+    if (!r) return;
+    if (r.status === 401) return router.refresh(); // 만료 → 로그인 화면
+    if (!r.ok) return;
+    const j = await r.json();
+    expiresAt.current = Date.now() + j.remainingMs;
+    setRemaining(j.remainingMs);
+    if (extend) notify(`인증 시간이 ${fmtHMS(j.remainingMs)}로 연장되었습니다`);
+  }, [router, notify]);
+  useEffect(() => { syncSession(); }, [syncSession]);
+  useEffect(() => {
+    const tick = setInterval(() => {
+      if (expiresAt.current === null) return;
+      const left = expiresAt.current - Date.now();
+      setRemaining(left);
+      if (left <= 0) router.refresh();
+    }, 1000);
+    // 백그라운드 탭은 타이머가 느려지므로 다시 보일 때 서버와 동기화
+    const vis = () => { if (document.visibilityState === "visible") syncSession(); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", vis); };
+  }, [router, syncSession]);
 
   async function remove(list: Entry[]) {
     if (!list.length) return;
@@ -469,7 +502,8 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     const h = (ev: KeyboardEvent) => {
       const t = ev.target as HTMLElement | null;
       if (t?.closest("input,textarea,select")) return;
-      if (info) return;
+      if (info || ev.defaultPrevented) return; // Quick Look 등이 이미 처리한 키는 무시
+      if (ev.repeat && ev.key === " ") return; // 스페이스를 누르고 있을 때 깜빡이며 열리고 닫히는 것 방지
       const mod = ev.metaKey || ev.ctrlKey;
       const key = ev.key.toLowerCase();
       if (ql !== null) return; // Quick Look이 자체 처리
@@ -571,6 +605,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
           </div>
           <div className="win-title"><FolderIcon size={18} /> <span>{title}</span></div>
           <div className="tools">
+            <button className={`tb ${refreshing ? "spin" : ""}`} title="새로고침" onClick={refreshAll}><RefreshIcon /></button>
             <div className="seg">
               <button className={view === "icon" ? "on" : ""} title="아이콘으로 보기" onClick={() => changeView("icon")}><GridIcon /></button>
               <button className={view === "list" ? "on" : ""} title="목록으로 보기" onClick={() => changeView("list")}><ListIcon /></button>
@@ -587,6 +622,12 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
             <button className="tb text" title="다운로드 (폴더는 zip으로)" disabled={!one} onClick={() => one && download(one)}>다운로드</button>
             <button className="tb" title="삭제 (⌫)" disabled={!selected.length} onClick={() => remove(selected)}><TrashIcon /></button>
             <label className="search-box"><SearchIcon /><input ref={searchRef} placeholder="검색" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
+            {remaining !== null && (
+              <span className={`sess ${remaining < 10 * 60_000 ? "warn" : ""}`} title="로그인 세션 남은 시간 (만료되면 로그인 화면으로 돌아갑니다)">
+                세션 {fmtHMS(remaining)}
+              </span>
+            )}
+            <button className="tb text" title="남은 시간을 다시 4시간으로" onClick={() => syncSession(true)}>인증시간 늘리기</button>
             <button className="tb text" onClick={logout}>로그아웃</button>
           </div>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => fromInput(e.target.files)} />
@@ -644,9 +685,8 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
               </div>
               {one && one.type === "file" && (
                 <div className="col preview" onClick={(e) => e.stopPropagation()}>
-                  {previewKind(one.name) === "image"
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    ? <img src={`/api/files?name=${encodeURIComponent(full(one.name))}&inline=1`} alt={one.name} />
+                  {previewKind(one.name) === "image" || previewKind(one.name) === "raw"
+                    ? <PreviewImg src={previewUrl(full(one.name), one.name)} name={one.name} />
                     : <FileIcon size={96} ext={extOf(one.name)} />}
                   <strong className="pv-name">{one.name}</strong>
                   <div className="muted">{kindOf(one)} — {fmtSize(one.size)}</div>
@@ -770,7 +810,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
       )}
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
-      {qlEntry && <QuickLook entry={qlEntry} path={full(qlEntry.name)} url={`/api/files?name=${encodeURIComponent(full(qlEntry.name))}&inline=1`} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
+      {qlEntry && <QuickLook entry={qlEntry} path={full(qlEntry.name)} url={previewUrl(full(qlEntry.name), qlEntry.name)} onClose={() => setQl(null)} onPrev={() => qlStep(-1)} onNext={() => qlStep(1)} />}
       {info && byName.get(info) && <InfoDialog entry={byName.get(info)!} path={full(info)} onClose={() => setInfo(null)} />}
       {toast && <div className="toast">{toast}</div>}
     </div>

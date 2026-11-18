@@ -6,6 +6,7 @@ import { ZipArchive, type ZipEntryData } from "archiver";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isAuthenticated } from "@/lib/auth";
+import { RAW_EXT, extractRawPreview } from "@/lib/dng";
 import { errMeta, log, proxyMeta } from "@/lib/logger";
 import { DATA_DIR, MAX_FILE_SIZE, TMP_DIR, resolvePath, safeName, safePath } from "@/lib/storage";
 
@@ -17,7 +18,8 @@ const unauthorized = (req: NextRequest) => {
   log("warn", "auth", "unauthorized", `${req.method} ${req.nextUrl.pathname} ${req.nextUrl.searchParams.get("name") ?? ""}`.trim(), { req });
   return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 };
-const fmt = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)}GB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)}MB` : `${n}B`);
+// 로그/오류 메시지의 크기 표기도 Finder와 같은 10진 단위
+const fmt = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}MB` : n >= 1e3 ? `${Math.round(n / 1e3)}KB` : `${n}B`);
 
 // CSRF 방어(SameSite=Strict에 더해): 변경 요청의 Origin이 Host와 같아야 함
 function sameOrigin(req: NextRequest): boolean {
@@ -99,6 +101,21 @@ export async function GET(req: NextRequest) {
   }
   if (st.isDirectory()) return zipFolder(req, p, rel, base);
   const ext = base.includes(".") ? base.split(".").pop()!.toLowerCase() : "";
+  // RAW(DNG 등): 파일 안에 내장된 미리보기 JPEG를 꺼내 보여줌
+  if (q.get("preview") === "1") {
+    if (!RAW_EXT.has(ext)) return bad("preview not supported", 415);
+    const jpeg = await extractRawPreview(p);
+    if (!jpeg) return bad("내장 미리보기 이미지가 없습니다", 415);
+    return new NextResponse(new Uint8Array(jpeg), {
+      headers: {
+        "Content-Type": "image/jpeg",
+        "Content-Length": String(jpeg.length),
+        "Cache-Control": "private, max-age=300",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox",
+      },
+    });
+  }
   const inline = q.get("inline") === "1";
   const mime = PREVIEW_MIME[ext];
   if (inline && !mime) return bad("preview not supported", 415);

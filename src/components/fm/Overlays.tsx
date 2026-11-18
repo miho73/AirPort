@@ -3,6 +3,15 @@
 import { useEffect, useState } from "react";
 import { Entry, FileIcon, FolderIcon, extOf, fmtDate, fmtSize, fmtStats, kindOf, previewKind, useFolderStats } from "./util";
 
+// 이미지 미리보기. 불러오지 못하면(예: 내장 미리보기가 없는 RAW) 아이콘으로 대체
+export function PreviewImg({ src, name, iconSize = 96, className }: { src: string; name: string; iconSize?: number; className?: string }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (failed) return <FileIcon size={iconSize} ext={extOf(name)} />;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt={name} className={className} onError={() => setFailed(true)} />;
+}
+
 export type MenuItem = { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean } | "sep";
 
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
@@ -52,10 +61,17 @@ export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry
     return () => { alive = false; };
   }, [url, kind]);
   useEffect(() => {
+    // 스페이스바/Esc로 닫기. 같은 키 이벤트를 아래의 메인 단축키 처리기가 다시 받으면
+    // (닫히자마자 다시 열림) 안 되므로 전파를 막고, 키를 누르고 있을 때의 반복 입력은 무시
     const k = (e: KeyboardEvent) => {
-      if (e.key === "Escape" || e.key === " ") { e.preventDefault(); onClose(); }
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); onPrev(); }
-      else if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); onNext(); }
+      const handled = ["Escape", " ", "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].includes(e.key);
+      if (!handled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat && (e.key === " " || e.key === "Escape")) return;
+      if (e.key === "Escape" || e.key === " ") onClose();
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") onPrev();
+      else onNext();
     };
     window.addEventListener("keydown", k, true);
     return () => window.removeEventListener("keydown", k, true);
@@ -68,7 +84,7 @@ export function QuickLook({ entry, url, path, onClose, onPrev, onNext }: { entry
           <span>{entry.name}</span>
         </div>
         <div className="ql-body">
-          {kind === "image" && /* eslint-disable-next-line @next/next/no-img-element */ <img src={url} alt={entry.name} />}
+          {(kind === "image" || kind === "raw") && <PreviewImg src={url} name={entry.name} />}
           {kind === "video" && <video src={url} controls autoPlay />}
           {kind === "audio" && <audio src={url} controls autoPlay />}
           {kind === "text" && <pre>{text ?? "불러오는 중…"}</pre>}
