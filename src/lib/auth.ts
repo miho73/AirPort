@@ -6,7 +6,7 @@ import { cookies } from "next/headers";
 // 비밀번호의 bcrypt 해시 (하드코딩). 기본 비밀번호: "changeme"
 // 변경: npm run hash -- "새비밀번호"  → 출력된 해시로 아래 값을 교체
 export const PASSWORD_HASH =
-  "$2b$12$sKFseyCmvHqLvagJOM5nROmhyhIezfzIxtSefY7NYDRLDVqYqzc3e";
+  "$2b$12$UjG6JuB.pchwl2HB.IDATe9Cb.RndE.acESZckYpdnyNW4li9BrAi";
 
 export const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4시간
 export const COOKIE_NAME = "airport_sid";
