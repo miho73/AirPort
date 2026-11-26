@@ -56,12 +56,9 @@ export default function NetSwitch({ net, variant, authed }: { net: NetConfig; va
 
   const L = LABEL[st.mode];
   const icon = <span className="net-ico" aria-hidden>{st.mode === "lan" ? <EthernetPort size={16} strokeWidth={1.75} /> : <Globe size={16} strokeWidth={1.75} />}</span>;
-  const targetTip = st.target
-    ? `${new URL(st.target).host} 로 이동${st.mode === "wan" ? " (서버와 같은 네트워크에 있을 때만 접속됩니다)" : ""}`
-    : undefined;
   const btn = st.target && (
     <button
-      type="button" disabled={busy} title={targetTip}
+      type="button" disabled={busy}
       onClick={async () => { setBusy(true); await go(st.target!, authed); setTimeout(() => setBusy(false), 4000); }}
     >
       {busy ? "이동 중…" : <>{L.go}<ArrowRight size={14} strokeWidth={2} /></>}
