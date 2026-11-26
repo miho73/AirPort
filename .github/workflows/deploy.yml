@@ -43,7 +43,7 @@ jobs:
       - name: Build and (re)start container
         env:
           AIRPORT_PROXY_SECRET: ${{ secrets.AIRPORT_PROXY_SECRET }}
-        run: docker compose -p airport up -d --build --remove-orphan
+        run: docker compose -p airport up -d --build --remove-orphans
 
       - name: Health check
         run: |
