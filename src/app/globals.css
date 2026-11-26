@@ -206,6 +206,19 @@ button:disabled { opacity: .4; cursor: default; }
 
 .sess { display: inline-flex; align-items: center; height: 26px; padding: 0 9px; border: 1px solid var(--line); border-radius: 13px; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); background: var(--win); white-space: nowrap; }
 .sess.warn { color: var(--danger); border-color: var(--danger); }
+.sess svg { margin-right: 5px; color: var(--ok); }
+/* 내부망/외부망 상태 + 전환 버튼 (툴바) */
+.net { display: inline-flex; align-items: stretch; height: 26px; border: 1px solid var(--line); border-radius: 13px; background: var(--win); font-size: 12px; white-space: nowrap; overflow: hidden; }
+.net-state { display: inline-flex; align-items: center; gap: 5px; padding: 0 9px 0 8px; }
+.net-ico { display: inline-flex; color: var(--accent); }
+.net.lan .net-ico, .net-card.lan .net-ico { color: var(--ok); }
+.net button { display: inline-flex; align-items: center; gap: 3px; padding: 0 10px; border: 0; border-left: 1px solid var(--line); background: none; color: var(--accent); font-size: 12px; }
+.net button:hover:not(:disabled) { background: var(--sel-soft); }
+/* 로그인 카드 */
+.net-card { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px 10px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--line2); font-size: 12px; color: var(--muted); }
+.net-card > span { display: inline-flex; align-items: center; gap: 6px; }
+.card .net-card button { display: inline-flex; align-items: center; gap: 3px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--win); color: var(--accent); font-weight: 400; font-size: 12px; }
+.card .net-card button:hover:not(:disabled) { background: var(--sel-soft); }
 .tb.spin svg { animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

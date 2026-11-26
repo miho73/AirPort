@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import NetSwitch, { type NetConfig } from "./NetSwitch";
 
-export default function LoginForm() {
+export default function LoginForm({ net }: { net: NetConfig }) {
   const router = useRouter();
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
@@ -47,6 +48,7 @@ export default function LoginForm() {
         />
         {err && <p className="error">{err}</p>}
         <button disabled={busy || !pw}>{busy ? "확인 중…" : "로그인"}</button>
+        <NetSwitch net={net} variant="card" authed={false} />
       </form>
     </main>
   );

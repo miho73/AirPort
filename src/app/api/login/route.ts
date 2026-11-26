@@ -34,6 +34,6 @@ export async function POST(req: NextRequest) {
   const { id, expires } = createSession();
   log("info", "auth", "login", "login ok", { req });
   const res = NextResponse.json({ ok: true });
-  res.cookies.set(COOKIE_NAME, id, cookieOptions(expires));
+  res.cookies.set(COOKIE_NAME, id, cookieOptions(expires, req));
   return res;
 }

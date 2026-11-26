@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { isAuthenticated } from "@/lib/auth";
 import { RAW_EXT, extractRawPreview } from "@/lib/dng";
 import { errMeta, log, proxyMeta } from "@/lib/logger";
+import { sameOrigin } from "@/lib/net";
 import { DATA_DIR, MAX_FILE_SIZE, TMP_DIR, resolvePath, safeName, safePath } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -21,16 +22,6 @@ const unauthorized = (req: NextRequest) => {
 // 로그/오류 메시지의 크기 표기도 Finder와 같은 10진 단위
 const fmt = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}MB` : n >= 1e3 ? `${Math.round(n / 1e3)}KB` : `${n}B`);
 
-// CSRF 방어(SameSite=Strict에 더해): 변경 요청의 Origin이 Host와 같아야 함
-function sameOrigin(req: NextRequest): boolean {
-  const origin = req.headers.get("origin");
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === req.headers.get("host");
-  } catch {
-    return false;
-  }
-}
 
 class TooLarge extends Error {}
 

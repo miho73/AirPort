@@ -11,4 +11,6 @@ services:
       - "${LOG_DIR_HOST:-./logs}:/logs"
     environment:
       COOKIE_SECURE: "true"
+      # 내부망 nginx(클라이언트 인증서 강제)와 공유하는 비밀값. 32자 이상. 비어 있으면 인증서 자동 로그인 꺼짐
+      AIRPORT_PROXY_SECRET: "${AIRPORT_PROXY_SECRET:-}"
     restart: unless-stopped

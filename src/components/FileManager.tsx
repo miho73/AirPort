@@ -9,6 +9,8 @@ import {
   RefreshIcon, TrashIcon, UploadIcon, extOf, fmtDate, fmtHMS, fmtSize, fmtStats, fmtTime, href, kindOf, previewKind, previewUrl, useFolderStats, walk,
 } from "./fm/util";
 import { ContextMenu, InfoDialog, MenuItem, PreviewImg, QuickLook } from "./fm/Overlays";
+import NetSwitch, { type NetConfig } from "./NetSwitch";
+import { Certificate } from "lucide-react";
 
 type Progress = {
   totalBytes: number; doneBytes: number; fileCount: number; fileIndex: number;
@@ -73,7 +75,7 @@ function NavLink({ to, onNav, className, children, ...rest }: { to: string; onNa
   );
 }
 
-export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
+export default function FileManager({ cwd: initialCwd, net }: { cwd: string; net: NetConfig }) {
   // 현재 폴더는 클라이언트 상태로 관리하고 history API로 URL만 바꿈 → 서버 재렌더/깜빡임 없음
   const [cwd, setCwd] = useState(initialCwd);
   useEffect(() => { setCwd(initialCwd); }, [initialCwd]);
@@ -306,6 +308,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
 
   // ───────── 로그인 세션 남은 시간 / 연장 ─────────
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [certName, setCertName] = useState<string | null>(null); // 내부망 클라이언트 인증서로 접속한 기기 이름 (세션 만료 없음)
   const expiresAt = useRef<number | null>(null); // 클라이언트 시계 기준 만료 시각 (서버가 준 남은 시간으로 계산 → 시계 오차 무관)
   const syncSession = useCallback(async (extend = false) => {
     const r = await fetch("/api/session", { method: extend ? "POST" : "GET", cache: "no-store" }).catch(() => null);
@@ -313,6 +316,7 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
     if (r.status === 401) return router.refresh(); // 만료 → 로그인 화면
     if (!r.ok) return;
     const j = await r.json();
+    if (j.cert) { setCertName(j.cert); expiresAt.current = null; setRemaining(null); return; }
     expiresAt.current = Date.now() + j.remainingMs;
     setRemaining(j.remainingMs);
     if (extend) notify(`인증 시간이 ${fmtHMS(j.remainingMs)}로 연장되었습니다`);
@@ -766,13 +770,23 @@ export default function FileManager({ cwd: initialCwd }: { cwd: string }) {
             <button className="tb text" title="다운로드 (폴더는 zip으로)" disabled={!one} onClick={() => one && download(one)}>다운로드</button>
             <button className="tb" title="삭제 (⌫)" disabled={!selected.length} onClick={() => remove(selected)}><TrashIcon /></button>
             <label className="search-box"><SearchIcon /><input ref={searchRef} placeholder="검색" value={query} onChange={(e) => setQuery(e.target.value)} /></label>
-            {remaining !== null && (
+            {certName !== null ? (
+              // 내부망 클라이언트 인증서 접속: 세션 만료/연장/로그아웃이 의미 없으므로 기기 이름만 표시
+              <span className="sess" title="내부망 클라이언트 인증서로 인증됨 (비밀번호·세션 만료 없음)">
+                <Certificate size={15} strokeWidth={1.75} />{certName}
+              </span>
+            ) : remaining !== null && (
               <span className={`sess ${remaining < 10 * 60_000 ? "warn" : ""}`} title="로그인 세션 남은 시간 (만료되면 로그인 화면으로 돌아갑니다)">
                 세션 {fmtHMS(remaining)}
               </span>
             )}
-            <button className="tb text" title="남은 시간을 다시 4시간으로" onClick={() => syncSession(true)}>인증시간 늘리기</button>
-            <button className="tb text" onClick={logout}>로그아웃</button>
+            <NetSwitch net={net} variant="toolbar" authed />
+            {certName === null && (
+              <>
+                <button className="tb text" title="남은 시간을 다시 4시간으로" onClick={() => syncSession(true)}>인증시간 늘리기</button>
+                <button className="tb text" onClick={logout}>로그아웃</button>
+              </>
+            )}
           </div>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => fromInput(e.target.files)} />
           <input

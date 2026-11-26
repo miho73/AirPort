@@ -41,7 +41,9 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build and (re)start container
-        run: docker compose -p airport up -d --build --remove-orphans
+        env:
+          AIRPORT_PROXY_SECRET: ${{ secrets.AIRPORT_PROXY_SECRET }}
+        run: docker compose -p airport up -d --build --remove-orphanss
 
       - name: Health check
         run: |

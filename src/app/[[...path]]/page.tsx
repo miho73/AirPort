@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import { notFound, redirect } from "next/navigation";
 import { isAuthenticated } from "@/lib/auth";
+import { netConfig } from "@/lib/net";
 import { resolvePath, safePath } from "@/lib/storage";
 import LoginForm from "@/components/LoginForm";
 import FileManager from "@/components/FileManager";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 // /aaa/bbb/ccc → 저장소의 aaa/bbb/ccc 폴더를 표시 (로그인 필수)
 export default async function Page({ params }: { params: Promise<{ path?: string[] }> }) {
   // 인증 전에는 경로의 존재 여부를 알려주지 않고 로그인 화면만 보여줌
-  if (!(await isAuthenticated())) return <LoginForm />;
+  if (!(await isAuthenticated())) return <LoginForm net={netConfig()} />;
 
   const segs = (await params).path ?? [];
   let rel = "";
@@ -32,5 +33,5 @@ export default async function Page({ params }: { params: Promise<{ path?: string
     if (!st.isDirectory()) notFound();
   }
 
-  return <FileManager cwd={rel} />;
+  return <FileManager cwd={rel} net={netConfig()} />;
 }

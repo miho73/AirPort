@@ -1,7 +1,8 @@
 import "server-only"; // 클라이언트 번들에 import되면 빌드 실패
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { certDevice, isPlainLanRequest } from "./net";
 
 // 비밀번호의 bcrypt 해시 (하드코딩). 기본 비밀번호: "changeme"
 // 변경: npm run hash -- "새비밀번호"  → 출력된 해시로 아래 값을 교체
@@ -15,19 +16,22 @@ export const COOKIE_NAME = "airport_sid";
 const g = globalThis as unknown as {
   __sessions?: Map<string, number>;
   __attempts?: Map<string, { n: number; until: number }>;
+  __handoffs?: Map<string, { until: number; sessionExpires: number }>;
 };
 const sessions = (g.__sessions ??= new Map<string, number>());
 const attempts = (g.__attempts ??= new Map<string, { n: number; until: number }>());
+const handoffs = (g.__handoffs ??= new Map<string, { until: number; sessionExpires: number }>());
 
 function sweep() {
   const now = Date.now();
   for (const [id, exp] of sessions) if (exp <= now) sessions.delete(id);
 }
 
-export function createSession(): { id: string; expires: number } {
+// expiresAt: 내부망↔외부망 이동처럼 기존 세션을 이어받을 때 원래 만료 시각을 유지
+export function createSession(expiresAt?: number): { id: string; expires: number } {
   sweep();
   const id = randomBytes(32).toString("base64url");
-  const expires = Date.now() + SESSION_TTL_MS;
+  const expires = expiresAt ?? Date.now() + SESSION_TTL_MS;
   sessions.set(id, expires);
   return { id, expires };
 }
@@ -61,7 +65,9 @@ export function extendSession(id: string | undefined): number | null {
   return expires;
 }
 
+// 내부망에서 클라이언트 인증서로 들어온 요청은 비밀번호/세션 없이 인증됨 (lib/net.ts certDevice 참고)
 export async function isAuthenticated(): Promise<boolean> {
+  if (certDevice(await headers())) return true;
   const jar = await cookies();
   return isValidSession(jar.get(COOKIE_NAME)?.value);
 }
@@ -70,11 +76,13 @@ export async function verifyPassword(pw: string): Promise<boolean> {
   return bcrypt.compare(pw, PASSWORD_HASH);
 }
 
-export function cookieOptions(expires: number) {
+export function cookieOptions(expires: number, req: { headers: Headers }) {
   return {
     httpOnly: true,
     sameSite: "strict" as const,
-    secure: process.env.COOKIE_SECURE !== "false", // 기본 켜짐 (HTTP 테스트 시에만 false)
+    // 기본 켜짐. HTTP 테스트(COOKIE_SECURE=false)이거나 평문 HTTP 내부망 주소로 들어온 요청만 끔
+    // (Secure 쿠키는 http:// 페이지에 저장되지 않아 내부망에서 로그인이 불가능해지므로)
+    secure: process.env.COOKIE_SECURE !== "false" && !isPlainLanRequest(req),
     path: "/",
     expires: new Date(expires),
   };
@@ -94,4 +102,32 @@ export function recordFailure(key: string) {
 }
 export function recordSuccess(key: string) {
   attempts.delete(key);
+}
+
+// ───────── 내부망 ↔ 외부망 이동 시 로그인 이어받기 ─────────
+// 두 주소는 서로 다른 사이트라 쿠키가 공유되지 않음. 로그인된 쪽에서 1회용 토큰(60초)을 받아
+// 다른 주소의 /api/handoff 로 가져가면 같은 만료 시각의 새 세션을 만들어 줌.
+// (세션은 서버 메모리에 있으므로 두 주소가 같은 서버 프로세스로 연결되어 있어야 함)
+const HANDOFF_TTL_MS = 60_000;
+
+// viaCert: 클라이언트 인증서로 인증된 요청(세션 없음) → 넘겨받는 쪽은 새 세션(전체 유효시간)으로 시작
+export function createHandoff(sessionId: string | undefined, viaCert = false): string | null {
+  const now = Date.now();
+  let sessionExpires: number;
+  if (sessionId && isValidSession(sessionId)) sessionExpires = sessions.get(sessionId)!;
+  else if (viaCert) sessionExpires = now + SESSION_TTL_MS;
+  else return null;
+  for (const [t, h] of handoffs) if (h.until <= now) handoffs.delete(t);
+  const token = randomBytes(32).toString("base64url");
+  handoffs.set(token, { until: now + HANDOFF_TTL_MS, sessionExpires });
+  return token;
+}
+
+// 토큰은 성공/실패와 관계없이 한 번만 쓸 수 있음. 유효하면 이어받을 세션 만료 시각을 반환
+export function consumeHandoff(token: string | null): number | null {
+  if (!token) return null;
+  const h = handoffs.get(token);
+  handoffs.delete(token);
+  if (!h || h.until <= Date.now() || h.sessionExpires <= Date.now()) return null;
+  return h.sessionExpires;
 }

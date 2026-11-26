@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR } from "./storage";
+import { certDevice } from "./net";
 
 export type Level = "debug" | "info" | "warn" | "error";
 export type LogRow = {
@@ -66,7 +67,10 @@ export function reqInfo(req?: HeaderLike) {
   // Cloudflare(터널/프록시) 뒤라면 X-Forwarded-For에는 CDN 주소가 섞여 있으므로 실제 방문자 IP 헤더를 우선 사용
   const cf = h.get("cf-connecting-ip");
   const ip = (cf ? (xff && xff !== cf ? `${cf} (via ${xff})` : cf) : xff || h.get("x-real-ip") || null)?.slice(0, 200) ?? null;
-  return { ip, ua: h.get("user-agent")?.slice(0, 300) ?? null };
+  // 내부망 클라이언트 인증서로 들어온 요청은 어떤 기기인지 함께 기록
+  const cert = certDevice(h);
+  const ua = h.get("user-agent")?.slice(0, 300) ?? null;
+  return { ip, ua: cert ? `[cert:${cert}] ${ua ?? ""}`.trim() : ua };
 }
 
 // 프록시/네트워크 문제 진단에 쓰이는 요청 헤더 요약
