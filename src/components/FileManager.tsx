@@ -10,7 +10,7 @@ import {
 } from "./fm/util";
 import { ContextMenu, InfoDialog, MenuItem, PreviewImg, QuickLook } from "./fm/Overlays";
 import NetSwitch, { type NetConfig } from "./NetSwitch";
-import { Certificate } from "lucide-react";
+import { Certificate, Gauge } from "lucide-react";
 
 type Progress = {
   totalBytes: number; doneBytes: number; fileCount: number; fileIndex: number;
@@ -743,6 +743,7 @@ export default function FileManager({ cwd: initialCwd, net }: { cwd: string; net
         ))}
         <div className="side-title">시스템</div>
         <Link href="/system-logs" className="side-item"><LogIcon /> 로그</Link>
+        <Link href="/system-speed" className="side-item"><Gauge size={16} strokeWidth={1.5} /> 속도 측정</Link>
       </aside>
 
       <section className="main">

@@ -238,3 +238,57 @@ button:disabled { opacity: .4; cursor: default; }
 @keyframes skel-in { to { opacity: 1; } }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .skel i { animation: none; } .loadbar { transition: none; } }
+
+/* ───────── 속도 측정 ───────── */
+.speed-page { --sp-down: #257de0; --sp-up: #f47230; }
+@media (prefers-color-scheme: dark) { .speed-page { --sp-down: #338ced; --sp-up: #e76624; } }
+.speed-head-r { margin-left: auto; }
+.speed-body { flex: 1; overflow: auto; padding: 18px; display: grid; gap: 22px; align-content: start; max-width: 980px; width: 100%; margin: 0 auto; }
+.speed-run { display: grid; gap: 14px; min-width: 0; }
+.speed-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.speed-tile { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--win); transition: border-color .2s, box-shadow .2s; }
+.speed-tile.active { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel-soft); }
+.st-label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.st-value { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; margin-top: 2px; }
+.st-value small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+.st-sub { font-size: 12px; font-variant-numeric: tabular-nums; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.sw.down { background: var(--sp-down); }
+.sw.up { background: var(--sp-up); }
+.speed-chart { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 6px; background: var(--win); }
+.sc-legend { display: flex; gap: 14px; align-items: center; font-size: 12px; padding: 0 2px 4px; }
+.sc-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sc-legend .muted { margin-left: auto; }
+.sc-wrap { position: relative; height: 180px; min-width: 0; }
+.sc-wrap svg { position: absolute; left: 0; top: 0; display: block; overflow: visible; } /* 레이아웃 너비에 영향 주지 않음 → 화면 너비를 그대로 측정 */
+.sc-grid { stroke: var(--line2); stroke-width: 1; }
+.sc-tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sc-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.sc-line.down { stroke: var(--sp-down); }
+.sc-line.up { stroke: var(--sp-up); }
+.sc-dot { stroke: var(--win); stroke-width: 2; }
+.sc-dot.down { fill: var(--sp-down); }
+.sc-dot.up { fill: var(--sp-up); }
+.sc-end { fill: var(--fg); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.sc-cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.sc-tip { position: absolute; top: 4px; transform: translateX(-50%); pointer-events: none; background: var(--win); border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); padding: 6px 9px; font-size: 12px; display: grid; gap: 2px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sc-tip span { display: inline-flex; align-items: center; gap: 6px; }
+.speed-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.speed-go { height: 34px; padding: 0 22px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 500; }
+.speed-actions .error { color: var(--danger); }
+.speed-hist h2 { font-size: 13px; margin: 0 0 8px; }
+.speed-table { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--win); }
+.sh-row { display: grid; grid-template-columns: 90px 80px minmax(90px, 1fr) 70px 110px 110px; gap: 10px; align-items: center; padding: 7px 14px; border-top: 1px solid var(--line2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sh-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sh-head { border-top: 0; font-size: 11.5px; color: var(--muted); background: var(--bar); }
+.sh-row .num { text-align: right; }
+.sh-path { display: inline-flex; align-items: center; gap: 5px; }
+.sh-path.lan svg { color: var(--ok); }
+.sh-path.wan svg { color: var(--accent); }
+@media (max-width: 760px) {
+  .speed-tiles { grid-template-columns: 1fr 1fr; }
+  .speed-tiles .speed-tile:first-child { grid-column: 1 / -1; }
+  .st-value { font-size: 24px; }
+  .sh-row { grid-template-columns: 78px 16px 50px 1fr 1fr; gap: 8px; padding: 7px 10px; font-size: 12px; }
+  .sh-row > span:nth-child(3), .sh-row .lbl { display: none; }
+}
