@@ -28,9 +28,9 @@ function detect(cfg: NetConfig): { mode: Mode; target: string | null } {
   return { mode, target: target && target !== origin ? target : null };
 }
 
-const LABEL: Record<Mode, { short: string; long: string; go: string; tip: string }> = {
-  lan: { short: "내부망", long: "내부망", go: "외부망", tip: "내부망: 같은 네트워크에서 서버와 직접 연결 중" },
-  wan: { short: "외부망", long: "외부망", go: "내부망", tip: "외부망: 인터넷을 거쳐 연결 중" },
+const LABEL: Record<Mode, { short: string; long: string; go: string }> = {
+  lan: { short: "내부망", long: "내부망", go: "외부망" },
+  wan: { short: "외부망", long: "외부망", go: "내부망" },
 };
 
 async function go(target: string, authed: boolean) {
@@ -67,14 +67,14 @@ export default function NetSwitch({ net, variant, authed }: { net: NetConfig; va
 
   if (variant === "card") {
     return (
-      <div className={`net-card ${st.mode}`} title={L.tip}>
+      <div className={`net-card ${st.mode}`}>
         <span>{icon}{L.long}으로 접속 중</span>
         {btn}
       </div>
     );
   }
   return (
-    <div className={`net ${st.mode}`} title={L.tip}>
+    <div className={`net ${st.mode}`}>
       <span className="net-state">{icon}{L.short}</span>
       {btn}
     </div>
