@@ -34,9 +34,9 @@ export const AUD = new Set(["mp3", "wav", "m4a", "ogg", "flac"]);
 export const TXT = new Set("txt md json log csv tsv js jsx ts tsx css py java c h cpp go rs rb sh yml yaml toml ini conf env xml sql".split(" "));
 // RAW(DNG 등): 파일에 내장된 JPEG 미리보기를 서버가 꺼내서 보여줌
 export const RAW = new Set(["dng", "cr2", "nef", "nrw", "arw", "orf", "pef", "srw"]);
-export const previewKind = (name: string): "image" | "raw" | "video" | "audio" | "text" | null => {
+export const previewKind = (name: string): "image" | "raw" | "video" | "audio" | "text" | "pdf" | null => {
   const e = extOf(name);
-  return RAW.has(e) ? "raw" : IMG.has(e) ? "image" : VID.has(e) ? "video" : AUD.has(e) ? "audio" : TXT.has(e) ? "text" : null;
+  return e === "pdf" ? "pdf" : RAW.has(e) ? "raw" : IMG.has(e) ? "image" : VID.has(e) ? "video" : AUD.has(e) ? "audio" : TXT.has(e) ? "text" : null;
 };
 
 // 드래그앤드롭된 폴더 트리를 재귀적으로 읽기 (webkitGetAsEntry)

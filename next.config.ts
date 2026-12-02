@@ -19,7 +19,13 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   serverExternalPackages: ["archiver"],
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    // 파일 미리보기(?inline=1) 응답은 X-Frame-Options / CSP 를 라우트(api/files)가 파일 형식에 맞게 직접 정함
+    // (PDF는 미리보기 창 iframe 에 띄워야 하므로). 여기서 같은 헤더를 주면 라우트 값을 덮어씀
+    const perFile = new Set(["X-Frame-Options", "Content-Security-Policy"]);
+    return [
+      { source: "/:path*", missing: [{ type: "query", key: "inline" }], headers: securityHeaders },
+      { source: "/api/files", has: [{ type: "query", key: "inline" }], headers: securityHeaders.filter((h) => !perFile.has(h.key)) },
+    ];
   },
 };
 

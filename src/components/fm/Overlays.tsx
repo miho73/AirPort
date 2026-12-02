@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { motion, useIsPresent, useReducedMotion } from "framer-motion";
 import { Entry, FileIcon, FolderIcon, extOf, fmtDate, fmtSize, fmtStats, kindOf, previewKind, useFolderStats } from "./util";
+import { ExternalLink } from "lucide-react";
 
 // 이미지 미리보기. 불러오지 못하면(예: 내장 미리보기가 없는 RAW) 아이콘으로 대체
 export function PreviewImg({ src, name, iconSize = 96, className }: { src: string; name: string; iconSize?: number; className?: string }) {
@@ -93,6 +94,12 @@ export function QuickLook({ entry, url, path, from, onClose, onPrev, onNext }: {
         <div className="ql-title">
           <button className="ql-x" onClick={onClose} aria-label="닫기" />
           <span>{entry.name}</span>
+          {kind === "pdf" && (
+            // 휴대폰 브라우저는 창 안의 PDF를 첫 페이지만 보여 주는 경우가 있어 새 탭으로도 열 수 있게 함
+            <a className="ql-open" href={url} target="_blank" rel="noopener" title="새 탭에서 열기" aria-label="새 탭에서 열기">
+              <ExternalLink size={15} strokeWidth={1.75} />
+            </a>
+          )}
         </div>
         {/* ←/→로 다른 파일을 볼 때 내용이 부드럽게 바뀜 */}
         <motion.div className="ql-body" key={entry.name} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduce ? 0 : 0.16 }}>
@@ -100,6 +107,7 @@ export function QuickLook({ entry, url, path, from, onClose, onPrev, onNext }: {
           {kind === "video" && <video src={url} controls autoPlay />}
           {kind === "audio" && <audio src={url} controls autoPlay />}
           {kind === "text" && <pre>{text ?? "불러오는 중…"}</pre>}
+          {kind === "pdf" && <iframe className="ql-pdf" src={url} title={entry.name} />}
           {!kind && (
             <div className="ql-none">
               {entry.type === "dir" ? <FolderIcon size={96} /> : <FileIcon size={96} ext={extOf(entry.name)} />}

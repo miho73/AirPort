@@ -30,6 +30,7 @@ const PREVIEW_MIME: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp", ico: "image/x-icon",
   mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mov: "video/quicktime",
   mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg", flac: "audio/flac",
+  pdf: "application/pdf",
   ...Object.fromEntries(
     "txt md json log csv tsv js jsx ts tsx css py java c h cpp go rs rb sh yml yaml toml ini conf env xml sql".split(" ").map((e) => [e, "text/plain; charset=utf-8"]),
   ),
@@ -131,8 +132,15 @@ export async function GET(req: NextRequest) {
     "Accept-Ranges": "bytes",
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(base)}`,
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": "sandbox",
+    "Content-Security-Policy": "sandbox; frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
   };
+  // PDF 미리보기: 브라우저 내장 PDF 뷰어는 sandbox 문서에서 동작하지 않고, 미리보기 창(iframe)에 띄우려면
+  // 같은 사이트 안에서의 프레임 삽입을 허용해야 함. 형식은 application/pdf + nosniff 로 고정되어 HTML로 해석되지 않음
+  if (inline && ext === "pdf") {
+    headers["Content-Security-Policy"] = "frame-ancestors 'self'";
+    headers["X-Frame-Options"] = "SAMEORIGIN";
+  }
   if (status === 206) headers["Content-Range"] = `bytes ${start}-${end}/${st.size}`;
   return new NextResponse(stream, { status, headers });
 }
