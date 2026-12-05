@@ -1,5 +1,5 @@
-// 대용량 업로드가 Node 기본 requestTimeout(300초)에 끊기지 않도록 HTTP 서버 타임아웃을 해제.
-// 사용: node -r ./no-timeout.cjs server.js
+// Disables the HTTP server timeouts so large uploads are not cut off by Node's default requestTimeout (300s).
+// Usage: node -r ./no-timeout.cjs server.js
 const http = require("node:http");
 const orig = http.createServer;
 http.createServer = function (...args) {

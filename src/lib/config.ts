@@ -22,30 +22,30 @@ const DEFAULT_MAX_UPLOAD = 5 * 1024 ** 3;
 const DEFAULT_RETENTION_DAYS = 90;
 
 // 처음 실행할 때 만들어 주는 설정 파일
-const TEMPLATE = `# Airport 설정 파일
-# 값을 바꾼 뒤에는 컨테이너를 재시작해야 적용됩니다:  docker restart airport
+const TEMPLATE = `# Airport configuration
+# Restart the container after changing values:  docker restart airport
 
-# 로그인 비밀번호의 bcrypt 해시. 직접 쓰지 말고 아래 명령으로 설정하십시오.
+# bcrypt hash of the login password. Do not edit by hand; set it with:
 #   docker exec -it airport node set-password.mjs
 password_hash: ""
 
-# 외부망(인터넷)과 내부망 주소. 비워 두면 내부망/외부망 전환 버튼이 숨겨집니다.
-#   예) wan_origin: "https://airport.example.com"
-#       lan_origin: "https://lan.example.com:31013"
+# Internet (WAN) and LAN addresses. Leave empty to hide the LAN/WAN switch button.
+#   e.g. wan_origin: "https://airport.example.com"
+#        lan_origin: "https://lan.example.com:31013"
 wan_origin: ""
 lan_origin: ""
 
-# 내부망 nginx 와 공유하는 비밀값 (32자 이상). 비워 두면 기기 인증서 로그인이 꺼집니다.
-#   만들기: openssl rand -hex 32
+# Secret shared with the LAN nginx (32+ characters). Leave empty to disable device certificate login.
+#   Generate: openssl rand -hex 32
 proxy_secret: ""
 
-# 로그인 쿠키의 Secure 속성. auto: HTTPS 로 접속했을 때만 / true: 항상 / false: 끔
+# Secure attribute of the login cookie. auto: only over HTTPS / true: always / false: never
 cookie_secure: auto
 
-# 파일 하나의 최대 크기 (바이트). 기본 5GiB
+# Maximum size of a single file in bytes. Default 5GiB
 max_upload_bytes: ${DEFAULT_MAX_UPLOAD}
 
-# 로그 보관 일수
+# Days to keep logs
 log_retention_days: ${DEFAULT_RETENTION_DAYS}
 `;
 
@@ -67,12 +67,12 @@ function load(): AppConfig {
     if (!fs.existsSync(CONFIG_PATH)) {
       fs.mkdirSync(CONFIG_DIR, { recursive: true });
       fs.writeFileSync(CONFIG_PATH, TEMPLATE, { mode: 0o600 });
-      console.log(`[airport] 설정 파일을 만들었습니다: ${CONFIG_PATH}`);
+      console.log(`[airport] Created config file: ${CONFIG_PATH}`);
     }
     const parsed: unknown = YAML.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
     if (parsed && typeof parsed === "object") raw = parsed as Record<string, unknown>;
   } catch (e) {
-    console.error(`[airport] 설정 파일을 읽지 못했습니다 (${CONFIG_PATH}): ${(e as Error).message}`);
+    console.error(`[airport] Could not read config file (${CONFIG_PATH}): ${(e as Error).message}`);
   }
 
   const str = (k: string) => (typeof raw[k] === "string" || typeof raw[k] === "number" ? String(raw[k]).trim() : "");
@@ -99,12 +99,12 @@ function load(): AppConfig {
   // 잘못된 값은 서버 로그로 알려 줌 (docker logs airport)
   if (!cfg.passwordHash) {
     console.warn(hash
-      ? `[airport] password_hash 가 bcrypt 해시 형식이 아닙니다. 로그인할 수 없습니다.`
-      : `[airport] 비밀번호가 설정되지 않았습니다. 'docker exec -it airport node set-password.mjs' 로 설정한 뒤 재시작하십시오.`);
+      ? `[airport] password_hash is not a valid bcrypt hash. Login is disabled.`
+      : `[airport] No password is set. Run 'docker exec -it airport node set-password.mjs', then restart.`);
   }
-  if (wanRaw && !cfg.wanOrigin) console.warn(`[airport] wan_origin 형식이 올바르지 않아 무시합니다: ${wanRaw}`);
-  if (lanRaw && !cfg.lanOrigin) console.warn(`[airport] lan_origin 형식이 올바르지 않아 무시합니다: ${lanRaw}`);
-  if (secret && !cfg.proxySecret) console.warn(`[airport] proxy_secret 이 32자보다 짧아 기기 인증서 로그인을 끕니다.`);
+  if (wanRaw && !cfg.wanOrigin) console.warn(`[airport] Ignoring invalid wan_origin: ${wanRaw}`);
+  if (lanRaw && !cfg.lanOrigin) console.warn(`[airport] Ignoring invalid lan_origin: ${lanRaw}`);
+  if (secret && !cfg.proxySecret) console.warn(`[airport] proxy_secret is shorter than 32 characters. Device certificate login is disabled.`);
   return cfg;
 }
 

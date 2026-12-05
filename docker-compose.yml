@@ -6,9 +6,9 @@ services:
     container_name: airport
     ports:
       - "127.0.0.1:41100:41100"
-    # 컨테이너를 실행할 사용자. 저장되는 파일의 소유자가 되므로 호스트 사용자의 `id -u`:`id -g` 로 맞추십시오
+    # User the container runs as. It owns the saved files, so set it to the host user's `id -u`:`id -g`
     user: "1000:1000"
     volumes:
-      - ./data:/data       # 파일
-      - ./config:/config   # 설정 파일(config.yml)과 로그 DB
+      - ./data:/data       # Files
+      - ./config:/config   # Config file (config.yml) and log database
     restart: unless-stopped

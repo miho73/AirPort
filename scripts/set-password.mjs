@@ -1,7 +1,7 @@
-// 로그인 비밀번호를 설정합니다. bcrypt 해시를 만들어 config.yml 의 password_hash 에 저장합니다.
-//   Docker:  docker exec -it airport node set-password.mjs   → 그다음 docker restart airport
-//   개발:    npm run set-password
-// 표준 입력으로 넘길 수도 있습니다:  printf '%s' '비밀번호' | docker exec -i airport node set-password.mjs
+// Sets the login password. Stores its bcrypt hash as password_hash in config.yml.
+//   Docker:  docker exec -it airport node set-password.mjs   then docker restart airport
+//   Dev:     npm run set-password
+// The password can also be piped in:  printf '%s' 'password' | docker exec -i airport node set-password.mjs
 import fs from "node:fs";
 import path from "node:path";
 import bcrypt from "bcryptjs";
@@ -13,7 +13,6 @@ const CONFIG_PATH = path.join(CONFIG_DIR, "config.yml");
 
 const fail = (msg) => { console.error(msg); process.exit(1); };
 
-// 입력한 글자를 화면에 보이지 않게 읽기
 function readHidden(prompt) {
   return new Promise((resolve) => {
     const stdin = process.stdin;
@@ -38,21 +37,21 @@ function readHidden(prompt) {
   });
 }
 
-if (!fs.existsSync(CONFIG_PATH)) fail(`설정 파일이 없습니다: ${CONFIG_PATH}\n서버를 한 번 실행하면 만들어집니다.`);
+if (!fs.existsSync(CONFIG_PATH)) fail(`Config file not found: ${CONFIG_PATH}\nStart the container once to create it.`);
 
 let pw;
 if (process.stdin.isTTY) {
-  pw = await readHidden("새 비밀번호 (8자 이상): ");
-  const again = await readHidden("한 번 더: ");
-  if (pw !== again) fail("두 비밀번호가 다릅니다.");
+  pw = await readHidden("New password (8+ characters): ");
+  const again = await readHidden("Confirm password: ");
+  if (pw !== again) fail("Passwords do not match.");
 } else {
   pw = fs.readFileSync(0, "utf8").replace(/\r?\n$/, "");
 }
-if (pw.length < 8) fail("비밀번호는 8자 이상이어야 합니다.");
+if (pw.length < 8) fail("Password must be at least 8 characters.");
 
-// 주석과 다른 값은 그대로 두고 password_hash 만 바꿈
+// Replace only password_hash; keep comments and other values as they are
 const doc = YAML.parseDocument(fs.readFileSync(CONFIG_PATH, "utf8"));
-if (doc.errors.length) fail(`config.yml 을 읽지 못했습니다: ${doc.errors[0].message}`);
+if (doc.errors.length) fail(`Could not read config.yml: ${doc.errors[0].message}`);
 doc.set("password_hash", bcrypt.hashSync(pw, 12));
 fs.writeFileSync(CONFIG_PATH, doc.toString());
-console.log("비밀번호를 저장했습니다. 적용하려면 서버를 재시작하십시오 (docker restart airport).");
+console.log("Password saved. Restart to apply: docker restart airport");

@@ -1,5 +1,7 @@
 # Airport
 
+**한국어** | [English](README.en.md)
+
 내 서버의 폴더를 브라우저를 통해 Finder처럼 다룰 수 있게 하는 Self-Hosted 파일 저장소입니다.
 
 ## 목차
@@ -59,7 +61,7 @@ Docker가 설치된 서버(amd64 또는 arm64)가 필요합니다. 이미지는 
 ```bash
 mkdir airport && cd airport
 mkdir data config
-curl -O https://raw.githubusercontent.com/miho73/AirPacket/main/docker-compose.yml
+curl -O https://raw.githubusercontent.com/miho73/AirPort/main/docker-compose.yml
 ```
 
 `docker-compose.yml`의 `user`를 지금 사용자의 `id -u`:`id -g` 값으로 맞춥니다. 컨테이너가 `data`, `config` 폴더에 이 사용자로 파일을 씁니다.
