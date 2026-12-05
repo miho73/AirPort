@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import {
-  ColumnsIcon, Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, MAX_FILE_SIZE, NewFolderIcon, SearchIcon,
+  ColumnsIcon, Entry, FileIcon, FolderIcon, GridIcon, HomeIcon, Item, ListIcon, LogIcon, NewFolderIcon, SearchIcon,
   RefreshIcon, TrashIcon, UploadIcon, extOf, fmtDate, fmtHMS, fmtSize, fmtStats, fmtTime, href, kindOf, previewKind, previewUrl, useFolderStats, walk,
 } from "./fm/util";
 import { ContextMenu, InfoDialog, MenuItem, PreviewImg, QuickLook } from "./fm/Overlays";
@@ -75,7 +75,7 @@ function NavLink({ to, onNav, className, children, ...rest }: { to: string; onNa
   );
 }
 
-export default function FileManager({ cwd: initialCwd, net }: { cwd: string; net: NetConfig }) {
+export default function FileManager({ cwd: initialCwd, net, maxUpload }: { cwd: string; net: NetConfig; maxUpload: number }) {
   // 현재 폴더는 클라이언트 상태로 관리하고 history API로 URL만 바꿈 → 서버 재렌더/깜빡임 없음
   const [cwd, setCwd] = useState(initialCwd);
   useEffect(() => { setCwd(initialCwd); }, [initialCwd]);
@@ -548,7 +548,7 @@ export default function FileManager({ cwd: initialCwd, net }: { cwd: string; net
       p.fileIndex = i + 1; p.current = it.rel; p.curLoaded = 0; p.curSize = it.file.size;
       setProg({ ...p });
       let err: string | null = null;
-      if (it.file.size > MAX_FILE_SIZE) err = "5GB 초과";
+      if (it.file.size > maxUpload) err = `${fmtSize(maxUpload)} 초과`;
       // 큰 파일은 보내기 전에 서버 상태(권한/공간/세션)를 확인: 본문 전송 중 서버가 거부하면 브라우저엔 ERR_CONNECTION_RESET으로만 보임
       if (!err && it.file.size >= 8 * 1024 * 1024) {
         const r = await fetch("/api/files", {

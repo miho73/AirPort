@@ -3,9 +3,6 @@ import path from "node:path";
 export const DATA_DIR = path.resolve(process.env.DATA_DIR ?? "./data");
 export const TMP_DIR = path.join(DATA_DIR, ".tmp");
 
-// 단일 파일 최대 크기: 5GiB (테스트용으로 MAX_UPLOAD_BYTES 환경변수로 재정의 가능)
-export const MAX_FILE_SIZE = Number(process.env.MAX_UPLOAD_BYTES) || 5 * 1024 ** 3;
-
 const MAX_DEPTH = 32;
 const RESERVED_TOP = new Set(["system-logs", "system-speed"]);
 

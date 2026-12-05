@@ -2,6 +2,7 @@ import fsp from "node:fs/promises";
 import { notFound, redirect } from "next/navigation";
 import { isAuthenticated } from "@/lib/auth";
 import { netConfig } from "@/lib/net";
+import { getConfig } from "@/lib/config";
 import { resolvePath, safePath } from "@/lib/storage";
 import LoginForm from "@/components/LoginForm";
 import FileManager from "@/components/FileManager";
@@ -33,5 +34,5 @@ export default async function Page({ params }: { params: Promise<{ path?: string
     if (!st.isDirectory()) notFound();
   }
 
-  return <FileManager cwd={rel} net={netConfig()} />;
+  return <FileManager cwd={rel} net={netConfig()} maxUpload={getConfig().maxUploadBytes} />;
 }

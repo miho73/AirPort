@@ -9,7 +9,8 @@ import { isAuthenticated } from "@/lib/auth";
 import { RAW_EXT, extractRawPreview } from "@/lib/dng";
 import { errMeta, log, proxyMeta } from "@/lib/logger";
 import { sameOrigin } from "@/lib/net";
-import { DATA_DIR, MAX_FILE_SIZE, TMP_DIR, resolvePath, safeName, safePath } from "@/lib/storage";
+import { DATA_DIR, TMP_DIR, resolvePath, safeName, safePath } from "@/lib/storage";
+import { getConfig } from "@/lib/config";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -239,7 +240,7 @@ export async function PUT(req: NextRequest) {
   const rel = safePath(raw);
   if (!rel) return reject("invalid name", "invalid name", 400);
   if (!req.body) return reject("empty body", "empty body", 400);
-  if (len !== null && Number.isFinite(len) && len > MAX_FILE_SIZE) return reject(`too large ${len}`, "file too large (max 5GB)", 413);
+  if (len !== null && Number.isFinite(len) && len > getConfig().maxUploadBytes) return reject(`too large ${len}`, `file too large (max ${fmt(getConfig().maxUploadBytes)})`, 413);
 
   if (req.nextUrl.searchParams.get("uploadId") !== null) return putChunk(req, rel);
 
@@ -260,7 +261,7 @@ export async function PUT(req: NextRequest) {
   const counter = new Transform({
     transform(chunk, _enc, cb) {
       received += chunk.length;
-      if (received > MAX_FILE_SIZE) cb(new TooLarge());
+      if (received > getConfig().maxUploadBytes) cb(new TooLarge());
       else cb(null, chunk);
     },
   });
@@ -290,7 +291,7 @@ export async function PUT(req: NextRequest) {
     const meta = { file: rel, received, expected: len, ms: Date.now() - t0, ...errMeta(e) };
     if (e instanceof TooLarge) {
       log("warn", "upload", "too_large", `${rel}: exceeded 5GB`, { req, meta });
-      return bad("file too large (max 5GB)", 413);
+      return bad(`file too large (max ${fmt(getConfig().maxUploadBytes)})`, 413);
     }
     // 연결 끊김 계열: 클라이언트/프록시가 먼저 끊은 경우
     if (code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE" || code === "ABORT_ERR" || code === "INCOMPLETE" || (e as Error).name === "AbortError" || /aborted/i.test((e as Error).message)) {
@@ -334,7 +335,7 @@ async function chunkInit(req: NextRequest, b: Record<string, unknown>) {
   const total = Number(b.total);
   const id = String(b.uploadId ?? "");
   if (!rel || !ID_RE.test(id) || !Number.isSafeInteger(total) || total <= 0) return bad("invalid upload");
-  if (total > MAX_FILE_SIZE) return bad("file too large (max 5GB)", 413);
+  if (total > getConfig().maxUploadBytes) return bad(`file too large (max ${fmt(getConfig().maxUploadBytes)})`, 413);
   const dest = resolvePath(rel);
   if ((await fsp.stat(dest).catch(() => null))?.isDirectory()) return bad("같은 이름의 폴더가 있습니다", 409);
   await fsp.mkdir(path.dirname(dest), { recursive: true });
@@ -475,7 +476,7 @@ export async function POST(req: NextRequest) {
       const rel = safePath(b.name as string);
       const size = Number(b.size);
       if (!rel || !Number.isFinite(size) || size < 0) return bad("invalid name");
-      if (size > MAX_FILE_SIZE) return bad("file too large (max 5GB)", 413);
+      if (size > getConfig().maxUploadBytes) return bad(`file too large (max ${fmt(getConfig().maxUploadBytes)})`, 413);
       const dest = resolvePath(rel);
       await fsp.mkdir(TMP_DIR, { recursive: true });
       // 폴더를 미리 만들지 않고, 가장 가까운 기존 상위 폴더에 쓰기 가능한지만 확인

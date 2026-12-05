@@ -1,8 +1,10 @@
 node_modules
 .next
 data
+logs
+/config
 next-env.d.ts
 *.tsbuildinfo
-.idealogs
 .idea
+.env
 Claude outputs

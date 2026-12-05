@@ -2,7 +2,7 @@ import "server-only";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
-import { DATA_DIR } from "./storage";
+import { CONFIG_DIR, getConfig } from "./config";
 import { certDevice } from "./net";
 
 export type Level = "debug" | "info" | "warn" | "error";
@@ -12,10 +12,8 @@ export type LogRow = {
 };
 
 // SQLite 파일은 컨테이너 밖(호스트 볼륨)에 저장 → 재배포/컨테이너 삭제 후에도 유지됨.
-// Docker: LOG_DIR=/logs (호스트 ~/airport_logs 를 마운트). 미지정 시 DATA_DIR/.logs (개발용)
-const LOG_DIR = process.env.LOG_DIR ? path.resolve(process.env.LOG_DIR) : path.join(DATA_DIR, ".logs");
-const DB_PATH = path.join(LOG_DIR, "airport.db");
-const RETENTION_DAYS = Number(process.env.LOG_RETENTION_DAYS) || 90;
+// config.yml 과 같은 폴더 (Docker: /config, 개발: DATA_DIR/.config)
+const DB_PATH = path.join(CONFIG_DIR, "airport.db");
 const MAX_ROWS = 200_000;
 
 const g = globalThis as unknown as { __logdb?: DatabaseSync | null; __logn?: number };
@@ -53,7 +51,7 @@ function db(): DatabaseSync | null {
 
 function prune(d: DatabaseSync) {
   try {
-    d.prepare("DELETE FROM logs WHERE ts < ?").run(Date.now() - RETENTION_DAYS * 86_400_000);
+    d.prepare("DELETE FROM logs WHERE ts < ?").run(Date.now() - getConfig().logRetentionDays * 86_400_000);
     d.prepare("DELETE FROM logs WHERE id <= (SELECT MAX(id) FROM logs) - ?").run(MAX_ROWS);
   } catch {}
 }

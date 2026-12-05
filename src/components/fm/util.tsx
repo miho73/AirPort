@@ -6,7 +6,6 @@ import { kindName } from "./kinds";
 export type Entry = { name: string; type: "dir" | "file"; size: number; modified: number };
 export type Item = { file: File; rel: string }; // rel: 현재 폴더 기준 상대 경로
 
-export const MAX_FILE_SIZE = 5 * 1024 ** 3; // 서버와 동일: 5GiB
 
 // macOS Finder와 같은 10진 단위(1 KB = 1000 B, 1 MB = 1,000,000 B). 1024 기반으로 계산하면 같은 파일이 Finder보다 작게 표시됨
 export function fmtSize(n: number) {

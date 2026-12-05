@@ -2,12 +2,11 @@ import "server-only"; // 클라이언트 번들에 import되면 빌드 실패
 import bcrypt from "bcryptjs";
 import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
-import { certDevice, isPlainLanRequest } from "./net";
+import { getConfig } from "./config";
+import { certDevice, isHttpsRequest } from "./net";
 
-// 비밀번호의 bcrypt 해시 (하드코딩). 기본 비밀번호: "changeme"
-// 변경: npm run hash -- "새비밀번호"  → 출력된 해시로 아래 값을 교체
-export const PASSWORD_HASH =
-  "$2b$12$UjG6JuB.pchwl2HB.IDATe9Cb.RndE.acESZckYpdnyNW4li9BrAi";
+// 비밀번호의 bcrypt 해시: 설정 파일(config.yml)의 password_hash. 없거나 형식이 틀리면 모든 로그인이 거부됨
+export const passwordConfigured = () => getConfig().passwordHash !== null;
 
 export const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4시간
 export const COOKIE_NAME = "airport_sid";
@@ -73,16 +72,23 @@ export async function isAuthenticated(): Promise<boolean> {
 }
 
 export async function verifyPassword(pw: string): Promise<boolean> {
-  return bcrypt.compare(pw, PASSWORD_HASH);
+  const hash = getConfig().passwordHash;
+  if (!hash) return false;
+  return bcrypt.compare(pw, hash);
+}
+
+function cookieSecure(req: { headers: Headers }): boolean {
+  const mode = getConfig().cookieSecure;
+  return mode === "auto" ? isHttpsRequest(req) : mode;
 }
 
 export function cookieOptions(expires: number, req: { headers: Headers }) {
   return {
     httpOnly: true,
     sameSite: "strict" as const,
-    // 기본 켜짐. HTTP 테스트(COOKIE_SECURE=false)이거나 평문 HTTP 내부망 주소로 들어온 요청만 끔
-    // (Secure 쿠키는 http:// 페이지에 저장되지 않아 내부망에서 로그인이 불가능해지므로)
-    secure: process.env.COOKIE_SECURE !== "false" && !isPlainLanRequest(req),
+    // cookie_secure: auto(기본) = HTTPS로 접속했을 때만 Secure / true = 항상 / false = 끔
+    // (Secure 쿠키는 http:// 페이지에 저장되지 않으므로, 평문 HTTP로 접속하면 로그인이 안 됨)
+    secure: cookieSecure(req),
     path: "/",
     expires: new Date(expires),
   };

@@ -1,13 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { log } from "@/lib/logger";
 import {
-  COOKIE_NAME, checkRateLimit, cookieOptions, createSession,
+  COOKIE_NAME, checkRateLimit, cookieOptions, createSession, passwordConfigured,
   recordFailure, recordSuccess, verifyPassword,
 } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function POST(req: NextRequest) {
+  // 서버에 비밀번호가 설정되지 않음: 시도 횟수에 넣지 않고 바로 알림
+  if (!passwordConfigured()) {
+    log("error", "auth", "no_password", "password_hash is not set in config.yml", { req });
+    return NextResponse.json({ error: "서버에 비밀번호가 설정되지 않았습니다. 관리자에게 문의하십시오." }, { status: 503 });
+  }
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
   const wait = checkRateLimit(ip);
   if (wait > 0) {

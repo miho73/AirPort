@@ -1,16 +1,14 @@
+name: airport
+
 services:
   airport:
-    build: .
+    image: yeji73/airport:latest
     container_name: airport
     ports:
-      - "41100:41100"
-    user: "${DATA_UID:-1000}:${DATA_GID:-1000}"
+      - "127.0.0.1:41100:41100"
+    # 컨테이너를 실행할 사용자. 저장되는 파일의 소유자가 되므로 호스트 사용자의 `id -u`:`id -g` 로 맞추십시오
+    user: "1000:1000"
     volumes:
-      - "${DATA_DIR_HOST:-./data}:/data"
-      # SQLite 로그 DB (airport.db) 도 호스트에 저장: <유저 홈>/airport_logs
-      - "${LOG_DIR_HOST:-./logs}:/logs"
-    environment:
-      COOKIE_SECURE: "true"
-      # 내부망 nginx(클라이언트 인증서 강제)와 공유하는 비밀값. 32자 이상. 비어 있으면 인증서 자동 로그인 꺼짐
-      AIRPORT_PROXY_SECRET: "${AIRPORT_PROXY_SECRET:-}"
+      - ./data:/data       # 파일
+      - ./config:/config   # 설정 파일(config.yml)과 로그 DB
     restart: unless-stopped
