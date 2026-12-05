@@ -255,7 +255,7 @@ Apply it with `sudo nginx -t && sudo systemctl reload nginx`. That device can no
 
 ## Development
 
-Requires Node.js 22.13 or later.
+Requires Node.js 26.14 or later.
 
 ```bash
 npm ci

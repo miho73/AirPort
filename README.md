@@ -255,7 +255,7 @@ map $ssl_client_serial $airport_revoked {
 
 ## 개발
 
-Node.js 22.13 이상이 필요합니다.
+Node.js 26.14 이상이 필요합니다.
 
 ```bash
 npm ci
